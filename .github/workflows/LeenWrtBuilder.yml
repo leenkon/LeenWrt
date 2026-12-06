@@ -163,13 +163,13 @@ jobs:
           # 主题默认按 WITH_FWX 由 diy.sh config 阶段追加（关 fwx=argon；开 fwx=fanchmwrt）；seed .config 不再写死
           $GITHUB_WORKSPACE/scripts/diy.sh -v $MAIN_VER -p config -t $RUN_TYPE $FWX_FLAG
 
-          # fwx 应用过滤栈（kmod-fwx 由 sync-fwx.sh 动态拉取；14 个 luci-app-fwx-* 经 src-git fwxluci）
+          # fwx 应用过滤栈（kmod-fwx 由 sync-fwx.sh 动态拉取；luci-app-fwx-* 经 src-git fwxluci）
           if $WITH_FWX; then
             FWX_LIST="$GITHUB_WORKSPACE/feeds/fwx/fwx-packages.list"
             if [ -f "$FWX_LIST" ]; then
               {
                 echo ""
-                echo "# ===== fwx 应用过滤栈（kmod-fwx/fwxd/libfwx_common 经 src-link fwx；14 个 luci-app-fwx-* 经 src-git fwxluci）====="
+                echo "# ===== fwx 应用过滤栈（kmod-fwx/fwxd/libfwx_common 经 src-link fwx；luci-app-fwx-* 经 src-git fwxluci）====="
                 while read -r pkg; do
                   [ -n "$pkg" ] && [ "${pkg#\#}" = "$pkg" ] && echo "CONFIG_PACKAGE_${pkg}=y"
                 done < "$FWX_LIST"

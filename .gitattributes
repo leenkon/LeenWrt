@@ -7,3 +7,4 @@
 *.yaml text eol=lf
 files/usr/sbin/dns-hijack text eol=lf
 *.patch text eol=lf
+*.list text eol=lf
