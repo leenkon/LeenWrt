@@ -137,10 +137,11 @@ jobs:
           MAOFAN_TAG="$(curl -fsSL --max-time 20 https://api.github.com/repos/huladabang/luci-theme-maofan/releases/latest 2>/dev/null | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -1)"
           [ -n "$MAOFAN_TAG" ] || MAOFAN_TAG="$(git ls-remote --tags --refs "$MAOFAN_REPO" 2>/dev/null | awk '{print $2}' | sed 's#^refs/tags/##' | grep -E '^v?[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)"
           rm -rf /tmp/maofan-src package/maofan
-          if [ -n "$MAOFAN_TAG" ]; then
-            timeout 180 git clone --depth 1 --branch "$MAOFAN_TAG" "$MAOFAN_REPO" /tmp/maofan-src
+          if [ -n "$MAOFAN_TAG" ] && timeout 180 git clone --depth 1 --branch "$MAOFAN_TAG" "$MAOFAN_REPO" /tmp/maofan-src; then
+            :
           else
-            echo "[build] 警告: 未解析到 MaoFan release tag，改拉默认分支"
+            echo "[build] 警告: MaoFan release tag 不可用，改拉默认分支"
+            rm -rf /tmp/maofan-src
             timeout 180 git clone --depth 1 "$MAOFAN_REPO" /tmp/maofan-src
           fi
           [ -d /tmp/maofan-src/packages/maofan-data ] || { echo "[ERROR] MaoFan 仓库结构异常(${MAOFAN_TAG:-默认分支}): 缺 packages/maofan-data"; exit 1; }
