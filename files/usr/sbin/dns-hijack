@@ -20,7 +20,7 @@ port_listen() {
     fi
 }
 
-# UCI 是运行期唯一开关来源（构建期删脚本只是兜底）；=0 与 ADGH 未就绪同处理，清签名退出
+# 运行期开关以 UCI 为准：=0 或 ADGH 未就绪时清表并删状态文件后退出
 if [ "$(uci -q get adguardhome.config.dns_hijack 2>/dev/null)" = "0" ] \
    || [ ! -x /usr/bin/AdGuardHome ] || ! port_listen; then
     nft delete table $TABLE 2>/dev/null
@@ -31,7 +31,7 @@ fi
 BYPASS_IP=$(uci -q get adguardhome.config.dns_hijack_bypass_ip 2>/dev/null)
 
 # 防抖：已监听且规则就位且旁路配置未变则跳过，避免周期性拆表致 DNS 瞬时回落；
-# 旁路变更(STATE 不一致)必须重建，否则旧规则残留致新旁路不生效（违背 0 防抖）。
+# 旁路变更(STATE 不一致)必须重建，否则旧规则残留致新旁路不生效。
 if nft list table $TABLE 2>/dev/null | grep -q 'dport 53 redirect to :5353' \
    && [ "$(cat "$STATE" 2>/dev/null)" = "${BYPASS_IP:-}" ]; then
     exit 0
@@ -53,8 +53,8 @@ flush table $TABLE
 table $TABLE {
     chain prerouting {
         type nat hook prerouting priority -150;
-        iifname "br-lan" ${RULE4:-} udp dport 53 redirect to :5353
-        iifname "br-lan" ${RULE4:-} tcp dport 53 redirect to :5353
+        iifname "br-lan" meta nfproto ipv4 ${RULE4:-} udp dport 53 redirect to :5353
+        iifname "br-lan" meta nfproto ipv4 ${RULE4:-} tcp dport 53 redirect to :5353
         iifname "br-lan" meta nfproto ipv6 ${RULE6:-} udp dport 53 redirect to :5353
         iifname "br-lan" meta nfproto ipv6 ${RULE6:-} tcp dport 53 redirect to :5353
     }

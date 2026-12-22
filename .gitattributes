@@ -5,6 +5,12 @@
 *.conf text eol=lf
 *.yml text eol=lf
 *.yaml text eol=lf
-files/usr/sbin/dns-hijack text eol=lf
+files/etc/init.d/* text eol=lf
+files/usr/sbin/* text eol=lf
+files/etc/rc.local text eol=lf
+files/etc/config/* text eol=lf
+scripts/oaf-feature-autoupdate text eol=lf
 *.patch text eol=lf
 *.list text eol=lf
+.gitignore text eol=lf
+.gitattributes text eol=lf

@@ -1,6 +1,7 @@
 #!/bin/sh /etc/rc.common
 # AdGuardHome 启动脚本（官方预编译二进制方案）
-# 以 root 运行（procd respawn/数据目录权限所需）；ADGH 监听 :5353，dnsmasq 占 :53 兜底。
+# 以 root 运行（procd respawn/数据目录权限所需）；ADGH 监听 :5353，上游指向 dnsmasq:53；
+# LAN :53 由 dns-hijack 重定向到 :5353，ADGH 未就绪时自动回退 dnsmasq :53。
 # 配置复用 files/etc/adguardhome/adguardhome.yaml，数据落在 /etc/adguardhome/data（overlay 持久）。
 # 注意：/var 是 /tmp 软链(tmpfs)，勿放 /var/lib/，否则重启丢过滤器。
 START=19
@@ -9,8 +10,17 @@ USE_PROCD=1
 
 PROG=/usr/bin/AdGuardHome
 
+EXTRA_COMMANDS="ensure_running"
+EXTRA_HELP="	ensure_running	仅在未运行时启动（interface.up 触发，避免重启清空缓存）
+"
+
 boot() {
 	ADGUARDHOME_BOOT=1
+	start "$@"
+}
+
+ensure_running() {
+	/etc/init.d/adguardhome running 2>/dev/null && return 0
 	start "$@"
 }
 
@@ -57,6 +67,6 @@ service_triggers() {
 	procd_add_reload_trigger adguardhome
 	if [ -n "$ADGUARDHOME_BOOT" ]; then
 		# 等待接口 up 后真正启动（解决 https://github.com/openwrt/packages/issues/21868 类问题）
-		procd_add_raw_trigger 'interface.*.up' 5000 /etc/init.d/adguardhome restart
+		procd_add_raw_trigger 'interface.*.up' 5000 /etc/init.d/adguardhome ensure_running
 	fi
 }

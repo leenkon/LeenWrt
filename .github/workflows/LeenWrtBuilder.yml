@@ -10,11 +10,9 @@ on:
       custom_gateway: {description: '旁路由网关IP(Mini=上游主路由; Full=双路由部署填旁路由IP,留空=单路由)', type: string, default: ''}
       pppoe_username: {description: 'PPPoE账号', type: string, default: ''}
       pppoe_password: {description: 'PPPoE密码', type: string, default: ''}
-      with_fwx: {description: 'fwx应用过滤', type: boolean, default: true}
-      install_oaf: {description: 'OAF应用过滤(OpenAppFilter，与fwx互斥：勾选则强制关闭fwx；仅Full主路由)', type: boolean, default: false}
+      install_oaf: {description: 'OAF应用过滤(OpenAppFilter；仅Full主路由)', type: boolean, default: false}
       with_oc: {description: 'OpenClash', type: boolean, default: true}
       with_adgh: {description: 'AdGuardHome', type: boolean, default: true}
-      dns_hijack: {description: 'DNS劫持(开=透明重定向到 ADGH(:5353)；关=不劫持，仅 Full+ADGH 改 REJECT 强制路由器DNS)', type: boolean, default: true}
       root_password: {description: 'root密码', type: string, default: ''}
 permissions:
   contents: write
@@ -40,20 +38,6 @@ jobs:
           ninja-build p7zip-full patch pkgconf python3 python3-pip python3-ply python3-docutils \
           python3-pyelftools qemu-utils re2c rsync scons squashfs-tools subversion swig uglifyjs \
           upx-ucl unzip vim wget xmlto xxd zlib1g-dev
-
-      - name: 同步 fwx 核心(按钉死 FWX_COMMIT 拉取, 不追分支头)
-        if: ${{ github.event.inputs.with_fwx == 'true' && github.event.inputs.install_oaf != 'true' && github.event.inputs.profile != 'Mini' }}
-        run: |
-          set -e
-          source $GITHUB_WORKSPACE/cores/leenwrt.conf
-          chmod +x $GITHUB_WORKSPACE/scripts/sync-fwx.sh
-          # 钉死 SHA 拉取四组件(构建产物, 已被 .gitignore 忽略); 不追分支头、不改写钉点/950
-          # 使 DPI bounds 补丁在 diy.sh before 能干净应用, 避免开启过滤触发内核 panic
-          $GITHUB_WORKSPACE/scripts/sync-fwx.sh "$FWX_COMMIT"
-          echo "[ci] fwx 核心已按钉点 $FWX_COMMIT 拉取(不追分支头)"
-          # 注：fwx 四组件按钉点拉取，特征库不在构建期注入；OAF 特征库由设备首启在线更新（见 OAF 段）。
-
-      # 注：fanchmwrt 主题由上方「同步 fwx 核心」(sync-fwx.sh) 在 fwx 开启时一并拉取；关 fwx 不需要，故不再单独拉取。
 
       - name: 拉取源码
         run: |
@@ -87,24 +71,18 @@ jobs:
           WITH_ADGH=${{ github.event.inputs.with_adgh }}
           NO_ADGH="false"; [ "$WITH_ADGH" = "true" ] || NO_ADGH="true"
 
-          WITH_FWX=${{ github.event.inputs.with_fwx }}
           WITH_OAF=${{ github.event.inputs.install_oaf }}
-          # 旁路由(Mini)恒不装 fwx / OAF（与参考 immortalWrt 一致：OAF 仅主路由模式）
-          [[ "$RUN_TYPE" == "bypass" ]] && WITH_FWX=false
+          # 旁路由(Mini)恒不装 OAF（OAF 仅主路由模式）
           [[ "$RUN_TYPE" == "bypass" ]] && WITH_OAF=false
-          # OAF 优先：两者同为 conntrack 级 DPI，共用 /etc/config/fwx、/usr/bin/rule_manager、/etc/fwxd/feature.*，必须互斥
-          [ "$WITH_OAF" = "true" ] && WITH_FWX=false
-          # 显式门控：避免 ${WITH_FWX:+"--with-fwx"} 在 WITH_FWX="false" 时（非空串）误展开成 --with-fwx
-          FWX_FLAG=""; [ "$WITH_FWX" = "true" ] && FWX_FLAG="--with-fwx"
           OAF_FLAG=""; [ "$WITH_OAF" = "true" ] && OAF_FLAG="--with-oaf"
           OC_FLAG="";  [ "$WITH_OC"  = "true" ] && OC_FLAG="--with-oc"
-          echo "[build] 应用过滤后端: $(if $WITH_OAF; then echo OAF; elif $WITH_FWX; then echo fwx; else echo 无; fi)"
+          echo "[build] 应用过滤后端: $(if $WITH_OAF; then echo OAF; else echo 无; fi)"
 
           chmod +x $GITHUB_WORKSPACE/scripts/diy.sh
-          $GITHUB_WORKSPACE/scripts/diy.sh -v $MAIN_VER -p before -t $RUN_TYPE --feeds "$FEEDS_FILE_ABS" $FWX_FLAG
+          $GITHUB_WORKSPACE/scripts/diy.sh -v $MAIN_VER -p before -t $RUN_TYPE --feeds "$FEEDS_FILE_ABS"
           ./scripts/feeds update -a
 
-          # 主题标题改写/footer 隐藏（feeds update 后，覆盖 fanchmwrt/argon/bootstrap 三套）
+          # 主题标题改写/footer 隐藏（feeds update 后，覆盖 argon/bootstrap）
           $GITHUB_WORKSPACE/scripts/diy.sh -v $MAIN_VER -p themes -t $RUN_TYPE
 
           # ruby YJIT 解耦（分支头 ruby 默认拉 rust/host 致构建失败；仅 WITH_OC 时）
@@ -117,18 +95,16 @@ jobs:
             $GITHUB_WORKSPACE/scripts/upgrade-openclash.sh luci .
           fi
 
-          # AdGuardHome LuCI 壳去除对引擎包(adguardhome)的硬依赖（leenwrt 25.12；引擎走二进制注入）
-          if [ "$MAIN_VER" = "25.12" ]; then
-            ADGH_LUCI_MK="feeds/luci/applications/luci-app-adguardhome/Makefile"
-            if [ -f "$ADGH_LUCI_MK" ]; then
-              sed -i -e 's/+adguardhome //g' -e '/LUCI_EXTRA_DEPENDS:=adguardhome/d' "$ADGH_LUCI_MK"
-              echo "[build] 已去除 luci-app-adguardhome 对 adguardhome 的硬依赖（引擎走二进制注入）"
-            else
-              echo "[build] 警告: 未找到 luci-app-adguardhome Makefile，跳过依赖去除"
-            fi
+          # AdGuardHome LuCI 壳去除对引擎包(adguardhome)的硬依赖（引擎走二进制注入）
+          ADGH_LUCI_MK="feeds/luci/applications/luci-app-adguardhome/Makefile"
+          if [ -f "$ADGH_LUCI_MK" ]; then
+            sed -i -e 's/+adguardhome //g' -e '/LUCI_EXTRA_DEPENDS:=adguardhome/d' "$ADGH_LUCI_MK"
+            echo "[build] 已去除 luci-app-adguardhome 对 adguardhome 的硬依赖（引擎走二进制注入）"
+          else
+            echo "[build] 警告: 未找到 luci-app-adguardhome Makefile，跳过依赖去除"
           fi
 
-          # OAF 应用过滤（与 fwx 互斥）：用上游 OpenAppFilter 替换 immortalwrt feeds 的同名包。
+          # OAF 应用过滤：用上游 OpenAppFilter 替换 immortalwrt feeds 的同名包。
           # 必须删掉 feeds/packages/net/open-app-filter：它与上游同时提供 kmod-oaf/appfilter，重复定义会让
           # feeds install 报 duplicate package。克隆须在 feeds install 之前（install 才扫描 package/ 新目录）。
           if $WITH_OAF; then
@@ -155,41 +131,32 @@ jobs:
             fi
           fi
 
+          # MaoFan 主题与网络仪表盘：编译期按最新 release 拉取 packages/ 下四个标准 OpenWrt 包源码到 package/maofan/
+          # （不走 install.sh 运行期安装，由构建系统编译进固件）
+          MAOFAN_REPO="https://github.com/huladabang/luci-theme-maofan"
+          MAOFAN_TAG="$(curl -fsSL --max-time 20 https://api.github.com/repos/huladabang/luci-theme-maofan/releases/latest 2>/dev/null | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -1)"
+          [ -n "$MAOFAN_TAG" ] || MAOFAN_TAG="$(git ls-remote --tags --refs "$MAOFAN_REPO" 2>/dev/null | awk '{print $2}' | sed 's#^refs/tags/##' | grep -E '^v?[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)"
+          rm -rf /tmp/maofan-src package/maofan
+          if [ -n "$MAOFAN_TAG" ]; then
+            timeout 180 git clone --depth 1 --branch "$MAOFAN_TAG" "$MAOFAN_REPO" /tmp/maofan-src
+          else
+            echo "[build] 警告: 未解析到 MaoFan release tag，改拉默认分支"
+            timeout 180 git clone --depth 1 "$MAOFAN_REPO" /tmp/maofan-src
+          fi
+          [ -d /tmp/maofan-src/packages/maofan-data ] || { echo "[ERROR] MaoFan 仓库结构异常(${MAOFAN_TAG:-默认分支}): 缺 packages/maofan-data"; exit 1; }
+          mkdir -p package/maofan
+          cp -a /tmp/maofan-src/packages/. package/maofan/
+          echo "[build] MaoFan 主题源码: ${MAOFAN_TAG:-默认分支} ($(git -C /tmp/maofan-src log -1 --format='%h %ad' --date=short))"
+          rm -rf /tmp/maofan-src
+
           ./scripts/feeds install -a -f
           # seed .config = 公共段 + 该 profile 独有段（版本前缀由 MAIN_VER 推导，勿另设双源配置）
           cat $GITHUB_WORKSPACE/configs/${MAIN_VER}-common.config \
               $GITHUB_WORKSPACE/configs/${MAIN_VER}-${CFG_PREFIX}.config > .config
           sed -i 's/\r$//' .config
-          # 主题默认按 WITH_FWX 由 diy.sh config 阶段追加（关 fwx=argon；开 fwx=fanchmwrt）；seed .config 不再写死
-          $GITHUB_WORKSPACE/scripts/diy.sh -v $MAIN_VER -p config -t $RUN_TYPE $FWX_FLAG
+          # 默认主题：argon 由自带 30_luci-theme-argon 首启先设默认，99-custom.sh 末尾覆盖为 MaoFan；seed .config 不写死
 
-          # fwx 应用过滤栈（kmod-fwx 由 sync-fwx.sh 动态拉取；luci-app-fwx-* 经 src-git fwxluci）
-          if $WITH_FWX; then
-            FWX_LIST="$GITHUB_WORKSPACE/feeds/fwx/fwx-packages.list"
-            if [ -f "$FWX_LIST" ]; then
-              {
-                echo ""
-                echo "# ===== fwx 应用过滤栈（kmod-fwx/fwxd/libfwx_common 经 src-link fwx；luci-app-fwx-* 经 src-git fwxluci）====="
-                while read -r pkg; do
-                  [ -n "$pkg" ] && [ "${pkg#\#}" = "$pkg" ] && echo "CONFIG_PACKAGE_${pkg}=y"
-                done < "$FWX_LIST"
-              } >> .config
-              echo "[build] 已追加 fwx 应用过滤栈 CONFIG（来自 $FWX_LIST）"
-            else
-              echo "[build] 警告: 未找到 fwx 包清单 $FWX_LIST，跳过 fwx CONFIG 注入"
-            fi
-            # fwx 图标：源与 OAF 共用本地图标库；LuCI 读 resources/app_icons/<appId>.png
-            FWX_ICONS_SRC="$GITHUB_WORKSPACE/appfilter-assets/oaf-icons"
-            FWX_ICON_DST="feeds/fwxluci/luci-app-fwx-appfilter/htdocs/luci-static/resources/app_icons"
-            if [ -d "$FWX_ICONS_SRC" ] && [ -d "$FWX_ICON_DST" ]; then
-              cp -rf "$FWX_ICONS_SRC"/. "$FWX_ICON_DST"/
-              echo "[build] 已注入 fwx 应用图标 $(ls "$FWX_ICONS_SRC" | wc -l) 个"
-            else
-              echo "[build] 警告: fwx 图标资源缺失（$FWX_ICONS_SRC 或 $FWX_ICON_DST 不存在），跳过注入（LuCI 用首字母图标兜底）"
-            fi
-          fi
-
-          # OAF 应用过滤（与 fwx 互斥）：只锚定 LuCI 入口，appfilter 与 kmod-oaf 由 luci-app-oaf 的
+          # OAF 应用过滤：只锚定 LuCI 入口，appfilter 与 kmod-oaf 由 luci-app-oaf 的
           # LUCI_DEPENDS(+appfilter +kmod-oaf +luci-compat +luci-lib-jsonc) 在 defconfig 时自动带入
           if $WITH_OAF; then
             {
@@ -201,7 +168,7 @@ jobs:
             echo "[build] 已追加 OAF 应用过滤 CONFIG"
           fi
 
-          # OpenClash / AdGuardHome 选装包（勾选时注入，复用 fwx 包清单模式；清单单一来源 configs/{oc,adgh}-packages.list）
+          # OpenClash / AdGuardHome 选装包（勾选时注入，清单单一来源 configs/{oc,adgh}-packages.list）
           if $WITH_OC; then
             OC_LIST="$GITHUB_WORKSPACE/configs/oc-packages.list"
             if [ -f "$OC_LIST" ]; then
@@ -222,16 +189,14 @@ jobs:
           PUSER="${{ github.event.inputs.pppoe_username }}"; PPASS="${{ github.event.inputs.pppoe_password }}"
           NOADGH_ARG=""
           [ "$NO_ADGH" = "true" ] && NOADGH_ARG="--no-adgh"
-          DNS_HIJACK_FLAG=""
-          [ "${{ github.event.inputs.dns_hijack }}" = "true" ] || DNS_HIJACK_FLAG="--no-dns-hijack"
           $GITHUB_WORKSPACE/scripts/diy.sh -v $MAIN_VER -p after -t $RUN_TYPE --files-dir "$FILES_DIR_ABS" \
             ${CIP:+--ip "$CIP"} ${CGW:+--gateway "$CGW"} \
             ${PUSER:+--pppoe-user "$PUSER"} ${PPASS:+--pppoe-pass "$PPASS"} \
             ${NOADGH_ARG:+"$NOADGH_ARG"} \
-            $FWX_FLAG $OAF_FLAG $OC_FLAG $DNS_HIJACK_FLAG \
+            $OAF_FLAG $OC_FLAG \
             --root-pass "$ROOTPWD"
 
-          $WITH_OC && { chmod +x $GITHUB_WORKSPACE/scripts/upgrade-openclash.sh; $GITHUB_WORKSPACE/scripts/upgrade-openclash.sh core $GITHUB_WORKSPACE --files-dir "$FILES_DIR_ABS"; } || true
+          $WITH_OC && $GITHUB_WORKSPACE/scripts/upgrade-openclash.sh core "$GITHUB_WORKSPACE" --files-dir "$FILES_DIR_ABS" || true
           if $WITH_ADGH; then
             chmod +x $GITHUB_WORKSPACE/scripts/upgrade-adgh-binary.sh
             $GITHUB_WORKSPACE/scripts/upgrade-adgh-binary.sh $GITHUB_WORKSPACE --files-dir "$FILES_DIR_ABS"
@@ -243,13 +208,9 @@ jobs:
           cp -f $GITHUB_WORKSPACE/apps/*.apk files/etc/firstboot-pkgs/apps/ 2>/dev/null || true
 
           # 按勾选删除不需要的静态文件（Full/Mini 一致）：未勾 ADGH/OC 则移除对应静态文件，避免固件残留死配置。
-          # dns-hijack 仅在 ADGH 启用且劫持开启时保留；运行期以 adguardhome.config.dns_hijack 为唯一来源。
           if [ "$WITH_ADGH" != "true" ]; then
             rm -rf files/etc/adguardhome
-            rm -f files/usr/bin/AdGuardHome files/etc/init.d/adguardhome files/etc/config/adguardhome
-          fi
-          if [ "$WITH_ADGH" != "true" ] || [ "${{ github.event.inputs.dns_hijack }}" != "true" ]; then
-            rm -f files/usr/sbin/dns-hijack
+            rm -f files/usr/bin/AdGuardHome files/etc/init.d/adguardhome files/etc/config/adguardhome files/usr/sbin/dns-hijack
           fi
           if [ "$WITH_OC" != "true" ]; then
             rm -rf files/etc/openclash
@@ -269,20 +230,3 @@ jobs:
           files: openwrt/bin/targets/x86/64/*-${{ steps.build.outputs.timestamp }}.img.gz
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: 记录 fwx 钉点(若有更新)
-        if: ${{ github.event.inputs.with_fwx == 'true' && github.event.inputs.install_oaf != 'true' }}
-        run: |
-          set -e
-          git -C $GITHUB_WORKSPACE config user.name "github-actions[bot]"
-          git -C $GITHUB_WORKSPACE config user.email "github-actions[bot]@users.noreply.github.com"
-          # 仅记录钉点相关文件（feeds/fwx/fwx 被 .gitignore 忽略，不入仓）
-          git -C $GITHUB_WORKSPACE add cores/leenwrt.conf patches/fwx/
-          if ! git -C $GITHUB_WORKSPACE diff --cached --quiet; then
-            SHA=$(grep -m1 '^FWX_COMMIT=' $GITHUB_WORKSPACE/cores/leenwrt.conf | cut -d= -f2 | tr -d '"')
-            git -C $GITHUB_WORKSPACE commit -m "chore(fwx): pre-release sync FWX_COMMIT $SHA [skip ci]"
-            git -C $GITHUB_WORKSPACE push origin "$GITHUB_REF_NAME"
-            echo "[ci] fwx 钉点已更新并推送: $SHA"
-          else
-            echo "[ci] fwx 钉点无变化，跳过提交"
-          fi

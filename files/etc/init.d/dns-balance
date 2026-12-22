@@ -1,6 +1,6 @@
 #!/bin/sh /etc/rc.common
 # 事件驱动 DNS 自愈合：ADGH/OC/dhcp 配置变更与接口 up 经 procd trigger 即时重建劫持表与 dnsmasq 上游；
-# 60s 看门狗仅补"OC 崩溃被 procd 拉起"等无显式事件触发的边界(替代原 5s 轮询)。与 ADGH/OC 生命周期解耦；
+# 60s 看门狗仅补"OC 崩溃被 procd 拉起"等无显式事件触发的边界。与 ADGH/OC 生命周期解耦；
 # set_upstream 幂等(仅状态真变化才 restart dnsmasq)，是 dnsmasq 上游唯一管理者。
 USE_PROCD=1
 START=20
@@ -30,18 +30,25 @@ set_upstream() {
 		fi
 	fi
 	_desired=$(printf '%s\n' "$_oc $_desired" | tr '\n' ' ' | tr -s ' ' | sed 's/^ //; s/ $//')
-	[ "$cur" = "$_desired" ] && return 0
+	[ "$cur" = "$_desired" ] && [ "$(uci -q get dhcp.@dnsmasq[0].strictorder 2>/dev/null)" = "1" ] && return 0
 	uci -q delete dhcp.@dnsmasq[0].port
 	uci set dhcp.@dnsmasq[0].noresolv='1'
 	uci set dhcp.@dnsmasq[0].dns_redirect='0'
+	# 多个 server 默认轮询；strictorder 使其按列表顺序先试 OC/主 DNS，再依次回退
+	uci set dhcp.@dnsmasq[0].strictorder='1'
 	uci -q delete dhcp.@dnsmasq[0].server
 	for s in $_desired; do
 		[ -n "$s" ] && uci add_list dhcp.@dnsmasq[0].server="$s"
 	done
-	# 有 wan：绕 ISP 污染，peerdns 关、wan.dns 与 resolv.conf 回指 dnsmasq
+	# 有 wan：绕 ISP 污染，peerdns 关、wan.dns 与 resolv.conf 回指 dnsmasq（network.wan.dns 是 list，须 add_list + commit）
 	if uci -q get network.wan >/dev/null 2>&1; then
-		uci set network.wan.peerdns='0'
-		uci set network.wan.dns='127.0.0.1'
+		wan_dns=$(uci -q get network.wan.dns 2>/dev/null | tr '\n' ' ' | sed 's/ *$//')
+		if [ "$(uci -q get network.wan.peerdns 2>/dev/null)" != "0" ] || [ "$wan_dns" != "127.0.0.1" ]; then
+			uci set network.wan.peerdns='0'
+			uci -q delete network.wan.dns
+			uci add_list network.wan.dns='127.0.0.1'
+			uci commit network
+		fi
 		printf 'nameserver 127.0.0.1\n' > /etc/resolv.conf 2>/dev/null || true
 	fi
 	uci commit dhcp
@@ -49,7 +56,7 @@ set_upstream() {
 }
 
 reconcile() {
-	# 无 ADGH / 关劫持的构建会删掉 dns-hijack，门控避免 60s 看门狗反复报 not found
+	# 未勾选 ADGH 的构建会删除 dns-hijack，门控避免看门狗反复报 not found
 	[ -x /usr/sbin/dns-hijack ] && /usr/sbin/dns-hijack
 	set_upstream
 }

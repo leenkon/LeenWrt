@@ -1,4 +1,4 @@
-schema_version: 34
+schema_version: 35
 http:
   address: "0.0.0.0:8030"
   session_ttl: 720h
@@ -10,20 +10,23 @@ dns:
   bind_hosts:
     - 0.0.0.0
     - "::"
-  # 上游主走 dnsmasq(:53)：OC 装了由 init.d 前置 OC(:7874) 做域名分流；备走 IP 形式 DoH 兜底。
+  # 上游主走 dnsmasq(:53)（OC 装了则 dnsmasq 按 strictorder 先走 OC:7874）；fallback_dns 仅在主上游全部失败时启用。
   # DoH 必须是 IP 形式：域名形式需先经 bootstrap_dns 走 UDP:53 解析主机名，UDP:53 不通时与 dnsmasq 同时失效。
   upstream_dns:
-    - "127.0.0.1:53"                  # 主：dnsmasq（OC 装了则其上游自动前置 :7874）
-    - "https://223.5.5.5/dns-query"   # 备：IP 形式 DoH，dnsmasq/OC 不可用时兜底
+    - "127.0.0.1:53"                  # 主：dnsmasq
   bootstrap_dns:              # 仅解析"域名形式 upstream"自身；当前为 IP 形式，不参与
     - "223.5.5.5"
     - "223.6.6.6"
-  fallback_dns: []            # 主/备已覆盖；parallel_requests=false 保证按序先试主
-  parallel_requests: false
+  fallback_dns:               # 主上游失败才用：IP 形式 DoH，dnsmasq/OC 不可用时兜底
+    - "https://223.5.5.5/dns-query"
   upstream_timeout: 3s
+  # 限速按 /24 子网共用桶且无内网豁免（设 ratelimit: 20 时全屋 10.10.10.0/24 共用 20qps UDP 桶会丢查询）；显式 0 关闭
+  ratelimit: 0
   cache_enabled: true
-  cache_size: 500000
-  cache_optimistic_ttl: 30s
+  # 单位字节，官方默认 4 MiB
+  cache_size: 4194304
+  cache_optimistic: true
+  cache_optimistic_answer_ttl: 30s
   cache_optimistic_max_age: 12h
   enable_dnssec: false
 filtering:
@@ -68,7 +71,6 @@ querylog:
 statistics:
   enabled: true
   interval: 24h
-  results: 1000
 dhcp:
   enabled: false
 users:

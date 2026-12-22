@@ -1,0 +1,12 @@
+#!/bin/sh /etc/rc.common
+START=90
+
+# igb 突发收包时 RX ring 溢出会丢包(rx_fifo_errors/missed_errors)，按硬件上限设大
+start() {
+    command -v ethtool >/dev/null 2>&1 || return 0
+    for dev in $(ls /sys/class/net 2>/dev/null | grep -E '^eth[0-9]+$'); do
+        max_rx=$(ethtool -g "$dev" 2>/dev/null | awk '/^Pre-set maximums:/{f=1;next} f&&/^RX:/{print $2;exit}')
+        [ -n "$max_rx" ] && [ "$max_rx" -gt 0 ] 2>/dev/null || continue
+        ethtool -G "$dev" rx "$max_rx" 2>/dev/null || true
+    done
+}

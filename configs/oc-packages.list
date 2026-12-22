@@ -1,9 +1,9 @@
-# OpenClash 代理服务（勾选时由 LeenWrtBuilder.yml (workflow) 注入 .config；luci-compat 供旧模板）
+# OpenClash 代理服务（勾选时由 LeenWrtBuilder.yml (workflow) 注入 .config；luci-compat 为 Lua 模板依赖）
 luci-app-openclash
-clash-meta
 kmod-tun
-libcap
-libcap-bin
+bash
+ip-full
+kmod-nft-tproxy
 ruby
 ruby-yaml
 unzip

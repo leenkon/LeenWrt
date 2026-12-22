@@ -1,5 +1,5 @@
 #!/bin/sh /etc/rc.common
-# LeenWrt OAF 首启特征库更新：one-shot init.d(START=99)，成功后 disable+自删零残留（出厂配置由 uci-defaults 负责）。
+# LeenWrt OAF 首启特征库更新：one-shot init.d(START=99)，成功后 disable+自删零残留（出厂配置由 appfilter init 首启创建）。
 START=99
 STOP=10
 

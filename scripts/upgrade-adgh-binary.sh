@@ -1,11 +1,10 @@
 #!/bin/sh
 # 下载官方预编译 AdGuardHome 二进制注入固件（免 Go 工具链/feeds 编译，保证最新版）
-# 由 files/etc/init.d/adguardhome 启动，配置复用 files/etc/adguardhome/adguardhome.yaml
+# 由构建工作流在 ADGH 勾选时调用；运行配置复用 files/etc/adguardhome/adguardhome.yaml
 set -e
 
-# 用法: upgrade-adgh-binary.sh [项目根目录] [--files-dir <核专属files目录>] [--version latest|<版本号>]
-#   --files-dir: 注入目标目录（如 files）；缺省回退到 <root>/files
-#   ADGH 仅 leenwrt 使用，其 FILES_DIR 即 files，须把二进制注入该目录才能进固件
+# 用法: upgrade-adgh-binary.sh [项目根目录] [--files-dir <目标 files 目录>] [--version latest|<版本号>]
+#   --files-dir: 注入目标目录（缺省 <root>/files），二进制须落入该目录才会被打进固件
 PROJECT_ROOT="$(pwd -P)"
 FILES_DEST=""
 VERSION_ARG=""
@@ -23,9 +22,10 @@ ADGH_VER="${VERSION_ARG:-${ADGH_VER:-latest}}"
 BIN_DIR="$FILES_DEST/usr/bin"
 BIN="$BIN_DIR/AdGuardHome"
 if [ "$ADGH_VER" = "latest" ]; then
-  ADGH_VER=$(curl -s --connect-timeout 10 https://api.github.com/repos/AdguardTeam/AdGuardHome/releases/latest \
-    | grep '"tag_name"' | sed 's/.*"v\([^"]*\)".*/\1/')
-  [ -z "$ADGH_VER" ] && { echo "[ADGH-BIN][ERROR] 获取最新版本失败（GitHub API 受限？）"; exit 1; }
+  # 走 releases/latest 302 Location 取版本号（GitHub API 未认证 60 次/小时限流，CI 共享 IP 易失败）
+  ADGH_VER=$(curl -sI --connect-timeout 10 https://github.com/AdguardTeam/AdGuardHome/releases/latest \
+    | tr -d "\r" | sed -n "s#^[Ll]ocation:.*/tag/v\([^[:space:]]*\)\$#\1#p" | head -1)
+  [ -z "$ADGH_VER" ] && { echo "[ADGH-BIN][ERROR] 获取最新版本失败（GitHub 不可达？）"; exit 1; }
 fi
 
 # 已存在且版本匹配则跳过（幂等，便于本地重复构建）
