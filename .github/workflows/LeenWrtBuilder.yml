@@ -130,18 +130,29 @@ jobs:
           MAOFAN_REPO="https://github.com/huladabang/luci-theme-maofan"
           MAOFAN_TAG="$(curl -fsSL --max-time 20 https://api.github.com/repos/huladabang/luci-theme-maofan/releases/latest 2>/dev/null | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -1)"
           [ -n "$MAOFAN_TAG" ] || MAOFAN_TAG="$(git ls-remote --tags --refs "$MAOFAN_REPO" 2>/dev/null | awk '{print $2}' | sed 's#^refs/tags/##' | grep -E '^v?[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)"
-          rm -rf /tmp/maofan-src package/maofan
-          if [ -n "$MAOFAN_TAG" ] && timeout 180 git clone --depth 1 --branch "$MAOFAN_TAG" "$MAOFAN_REPO" /tmp/maofan-src; then
-            :
-          else
-            echo "[build] 警告: MaoFan release tag 不可用，改拉默认分支"
-            rm -rf /tmp/maofan-src
-            timeout 180 git clone --depth 1 "$MAOFAN_REPO" /tmp/maofan-src
+          # 按 peeled commit 浅检出，避免 annotated tag 的 "is not a commit" 警告
+          MAOFAN_COMMIT=""
+          if [ -n "$MAOFAN_TAG" ]; then
+            MAOFAN_COMMIT="$(git ls-remote "$MAOFAN_REPO" "refs/tags/${MAOFAN_TAG}^{}" 2>/dev/null | awk '{print $1}')"
+            [ -n "$MAOFAN_COMMIT" ] || MAOFAN_COMMIT="$(git ls-remote "$MAOFAN_REPO" "refs/tags/$MAOFAN_TAG" 2>/dev/null | awk '{print $1}')"
           fi
-          [ -d /tmp/maofan-src/packages/maofan-data ] || { echo "[ERROR] MaoFan 仓库结构异常(${MAOFAN_TAG:-默认分支}): 缺 packages/maofan-data"; exit 1; }
+          rm -rf /tmp/maofan-src package/maofan
+          mkdir -p /tmp/maofan-src
+          git -C /tmp/maofan-src init -q
+          git -C /tmp/maofan-src remote add origin "$MAOFAN_REPO"
+          MAOFAN_SRC="${MAOFAN_COMMIT:-HEAD}"
+          [ -n "$MAOFAN_COMMIT" ] || { echo "[build] 警告: MaoFan release tag 不可用，改拉默认分支"; MAOFAN_TAG="默认分支"; }
+          timeout 180 git -C /tmp/maofan-src fetch --depth 1 origin "$MAOFAN_SRC" || {
+            [ "$MAOFAN_SRC" = "HEAD" ] && { echo "[ERROR] MaoFan 默认分支拉取失败"; exit 1; }
+            echo "[build] 警告: MaoFan ${MAOFAN_TAG} 检出失败，改拉默认分支"
+            timeout 180 git -C /tmp/maofan-src fetch --depth 1 origin HEAD
+            MAOFAN_TAG="默认分支"
+          }
+          git -C /tmp/maofan-src checkout -q FETCH_HEAD
+          [ -d /tmp/maofan-src/packages/maofan-data ] || { echo "[ERROR] MaoFan 仓库结构异常(${MAOFAN_TAG}): 缺 packages/maofan-data"; exit 1; }
           mkdir -p package/maofan
           cp -a /tmp/maofan-src/packages/. package/maofan/
-          echo "[build] MaoFan 主题源码: ${MAOFAN_TAG:-默认分支} ($(git -C /tmp/maofan-src log -1 --format='%h %ad' --date=short))"
+          echo "[build] MaoFan 主题源码: ${MAOFAN_TAG} ($(git -C /tmp/maofan-src log -1 --format='%h %ad' --date=short))"
           rm -rf /tmp/maofan-src
 
           $GITHUB_WORKSPACE/scripts/diy.sh -v $MAIN_VER -p themes -t $RUN_TYPE
