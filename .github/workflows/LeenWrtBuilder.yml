@@ -45,8 +45,8 @@ jobs:
           source $GITHUB_WORKSPACE/cores/leenwrt.conf
           SRC_REF="${REF_PREFIX}${{ github.event.inputs.version }}"
           rm -rf openwrt
-          # 直接按 SRC_REF（tag）克隆检出，避免浅克隆 fetch 后无本地 ref 致 checkout 失败
-          timeout 180 git clone --depth 1 --single-branch --branch "$SRC_REF" "$REPO_URL" openwrt
+          # 完整单分支按 tag 克隆：保留历史使 COMMITCOUNT 与官方发布源一致（浅克隆得 1~ 假版本）
+          timeout 600 git clone --single-branch --branch "$SRC_REF" "$REPO_URL" openwrt
 
       - name: 配置与编译
         id: build
