@@ -1,10 +1,8 @@
 #!/bin/sh
-# 下载官方预编译 AdGuardHome 二进制注入固件（免 Go 工具链/feeds 编译，保证最新版）
-# 由构建工作流在 ADGH 勾选时调用；运行配置复用 files/etc/adguardhome/adguardhome.yaml
+# 下载官方预编译 AdGuardHome 二进制注入固件（免 Go 工具链，配置复用 files/etc/adguardhome/adguardhome.yaml）
 set -e
 
 # 用法: upgrade-adgh-binary.sh [项目根目录] [--files-dir <目标 files 目录>] [--version latest|<版本号>]
-#   --files-dir: 注入目标目录（缺省 <root>/files），二进制须落入该目录才会被打进固件
 PROJECT_ROOT="$(pwd -P)"
 FILES_DEST=""
 VERSION_ARG=""
@@ -37,7 +35,6 @@ fi
 ASSET="AdGuardHome_linux_amd64.tar.gz"
 BASE="https://github.com/AdguardTeam/AdGuardHome/releases/download/v${ADGH_VER}"
 SHA_URL="$BASE/checksums.txt"
-# 主源 + ghproxy 回退
 URLS="
 $BASE/$ASSET
 https://ghproxy.net/https://github.com/AdguardTeam/AdGuardHome/releases/download/v${ADGH_VER}/$ASSET

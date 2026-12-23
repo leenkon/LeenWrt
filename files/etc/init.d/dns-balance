@@ -21,7 +21,6 @@ oc_listening() {
 	return 1
 }
 
-# 按 OC(:7874) 实际监听态与网络拓扑设置 dnsmasq 上游；幂等，仅变化时重写并 restart。
 set_upstream() {
 	# uci get 对 list 逐行输出(换行分隔)，与 _desired 比较前须同样归一化，否则每次看门狗都误判变化
 	cur=$(uci -q get dhcp.@dnsmasq[0].server 2>/dev/null | tr '\n' ' ' | tr -s ' ' | sed 's/^ //; s/ $//')

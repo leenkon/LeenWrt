@@ -70,13 +70,12 @@ jobs:
           esac
           MAIN_VER="${{ github.event.inputs.version }}"; MAIN_VER="${MAIN_VER%.*}"
 
-          # OC/ADGH：由 Workflow 勾选决定（Full/Mini 一致，旁路由也可独立开关）
           WITH_OC=${{ github.event.inputs.with_oc }}
           WITH_ADGH=${{ github.event.inputs.with_adgh }}
           NO_ADGH="false"; [ "$WITH_ADGH" = "true" ] || NO_ADGH="true"
 
           WITH_OAF=${{ github.event.inputs.install_oaf }}
-          # 旁路由(Mini)恒不装 OAF（OAF 仅主路由模式）
+          # OAF 仅主路由模式，旁路由恒不装
           [[ "$RUN_TYPE" == "bypass" ]] && WITH_OAF=false
           OAF_FLAG=""; [ "$WITH_OAF" = "true" ] && OAF_FLAG="--with-oaf"
           OC_FLAG="";  [ "$WITH_OC"  = "true" ] && OC_FLAG="--with-oc"
@@ -86,7 +85,7 @@ jobs:
           $GITHUB_WORKSPACE/scripts/diy.sh -v $MAIN_VER -p before -t $RUN_TYPE --feeds "$FEEDS_FILE_ABS"
           ./scripts/feeds update -a
 
-          # ruby YJIT 解耦（分支头 ruby 默认拉 rust/host 致构建失败；仅 WITH_OC 时）
+          # ruby YJIT 默认拉 rust/host 致构建失败，仅 WITH_OC 时解耦
           if $WITH_OC; then
             $GITHUB_WORKSPACE/scripts/diy.sh -v $MAIN_VER -p ruby -t $RUN_TYPE
           fi
@@ -96,7 +95,7 @@ jobs:
             $GITHUB_WORKSPACE/scripts/upgrade-openclash.sh luci .
           fi
 
-          # AdGuardHome LuCI 壳去除对引擎包(adguardhome)的硬依赖（引擎走二进制注入）
+          # 引擎走二进制注入，去除 LuCI 壳对 adguardhome 包的硬依赖
           if $WITH_ADGH; then
             ADGH_LUCI_MK="feeds/luci/applications/luci-app-adguardhome/Makefile"
             if [ -f "$ADGH_LUCI_MK" ]; then
@@ -107,23 +106,16 @@ jobs:
             fi
           fi
 
-          # OAF 应用过滤：用上游 OpenAppFilter 替换 immortalwrt feeds 的同名包。
-          # 必须删掉 feeds/packages/net/open-app-filter：它与上游同时提供 kmod-oaf/appfilter，重复定义会让
-          # feeds install 报 duplicate package。克隆须在 feeds install 之前（install 才扫描 package/ 新目录）。
+          # 删 feeds 同名包，避免与上游同时提供 kmod-oaf/appfilter 触发 duplicate package；须在 feeds install 前克隆
           if $WITH_OAF; then
             rm -rf package/OpenAppFilter package/luci-app-oaf package/open-app-filter package/oaf \
                    feeds/packages/net/open-app-filter feeds/luci/applications/luci-app-appfilter
             timeout 180 git clone --depth 1 https://github.com/destan19/OpenAppFilter package/OpenAppFilter
             echo "[build] OAF 上游: $(git -C package/OpenAppFilter log -1 --format='%h %ad' --date=short)"
-            # DPI bounds 补丁：上游 read_skb 已重写自带范围校验(2026-10)，但 parse_flow_proto 仍无
-            # skb 尾钳制（dpi_* 直接读 l4_data 不经 read_skb）；克隆后立即打补丁+自检，上游若自带钳制则自动让位
             $GITHUB_WORKSPACE/scripts/diy.sh -v $MAIN_VER -p oaf
 
-            # 特征库不在构建期拉取（CI 访问 api.openappfilter.com 不稳且易 403）；
-            # 改为设备首启经 OAF 自带在线更新客户端（ubus fwx）自动拉最新免费版，
-            # 由 diy.sh after 阶段注入 /etc/init.d/oaf-feature-autoupdate + rc.d/S99 软链。
-
-            # 图标注入：LuCI 读 resources/oaf/app_icons/<appId>.png（vendored 静态缓存；设备首启自动更新会一并刷新）
+            # CI 访问 api.openappfilter.com 易 403，特征库改由设备首启在线更新（diy.sh after 注入 S99）
+            # 图标为 vendored 静态缓存，随首启更新一并刷新
             OAF_ICONS="$GITHUB_WORKSPACE/appfilter-assets/oaf-icons"
             OAF_ICON_DST="package/OpenAppFilter/luci-app-oaf/htdocs/luci-static/resources/oaf/app_icons"
             if [ -d "$OAF_ICONS" ] && [ -d "$OAF_ICON_DST" ]; then
@@ -134,8 +126,7 @@ jobs:
             fi
           fi
 
-          # MaoFan 主题与网络仪表盘：编译期按最新 release 拉取 packages/ 下四个标准 OpenWrt 包源码到 package/maofan/
-          # （不走 install.sh 运行期安装，由构建系统编译进固件）
+          # 编译期按最新 release 拉取 MaoFan packages/ 源码，不走 install.sh
           MAOFAN_REPO="https://github.com/huladabang/luci-theme-maofan"
           MAOFAN_TAG="$(curl -fsSL --max-time 20 https://api.github.com/repos/huladabang/luci-theme-maofan/releases/latest 2>/dev/null | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -1)"
           [ -n "$MAOFAN_TAG" ] || MAOFAN_TAG="$(git ls-remote --tags --refs "$MAOFAN_REPO" 2>/dev/null | awk '{print $2}' | sed 's#^refs/tags/##' | grep -E '^v?[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)"
@@ -153,18 +144,14 @@ jobs:
           echo "[build] MaoFan 主题源码: ${MAOFAN_TAG:-默认分支} ($(git -C /tmp/maofan-src log -1 --format='%h %ad' --date=short))"
           rm -rf /tmp/maofan-src
 
-          # 隐藏 bootstrap/MaoFan footer（feeds update 与 MaoFan 源码拉取后）
           $GITHUB_WORKSPACE/scripts/diy.sh -v $MAIN_VER -p themes -t $RUN_TYPE
 
           ./scripts/feeds install -a -f
-          # seed .config = 公共段 + 该 profile 独有段（版本前缀由 MAIN_VER 推导，勿另设双源配置）
           cat $GITHUB_WORKSPACE/configs/${MAIN_VER}-common.config \
               $GITHUB_WORKSPACE/configs/${MAIN_VER}-${CFG_PREFIX}.config > .config
           sed -i 's/\r$//' .config
-          # 默认主题：30-luci-theme-maofan 注册主题、30_luci-theme-bootstrap 设 mediaurlbase 兜底，99-custom.sh 末尾激活 MaoFan
 
-          # OAF 应用过滤：只锚定 LuCI 入口，appfilter 与 kmod-oaf 由 luci-app-oaf 的
-          # LUCI_DEPENDS(+appfilter +kmod-oaf +luci-compat +luci-lib-jsonc) 在 defconfig 时自动带入
+          # 只锚定 LuCI 入口，appfilter/kmod-oaf 由 luci-app-oaf 的 LUCI_DEPENDS 带入
           if $WITH_OAF; then
             {
               echo ""
@@ -175,7 +162,7 @@ jobs:
             echo "[build] 已追加 OAF 应用过滤 CONFIG"
           fi
 
-          # OpenClash / AdGuardHome 选装包（勾选时注入，清单单一来源 configs/{oc,adgh}-packages.list）
+          # 选装包单一来源：configs/{oc,adgh}-packages.list
           if $WITH_OC; then
             OC_LIST="$GITHUB_WORKSPACE/configs/oc-packages.list"
             if [ -f "$OC_LIST" ]; then
@@ -212,11 +199,10 @@ jobs:
           rm -rf files
           cp -rf "$FILES_DIR_ABS" files
 
-          # 离线 .apk：拷入镜像首启安装目录（由 firstboot-pkgs 用 --allow-untrusted 安装）
           mkdir -p files/etc/firstboot-pkgs/apps
           cp -f $GITHUB_WORKSPACE/apps/*.apk files/etc/firstboot-pkgs/apps/ 2>/dev/null || true
 
-          # 按勾选删除不需要的静态文件（Full/Mini 一致）：未勾 ADGH/OC 则移除对应静态文件，避免固件残留死配置。
+          # 未勾 ADGH/OC 则移除对应静态文件，避免固件残留死配置
           if [ "$WITH_ADGH" != "true" ]; then
             rm -rf files/etc/adguardhome
             rm -f files/usr/bin/AdGuardHome files/etc/init.d/adguardhome files/etc/config/adguardhome files/usr/sbin/dns-hijack

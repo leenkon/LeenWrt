@@ -1,5 +1,4 @@
 #!/bin/sh /etc/rc.common
-# AdGuardHome 启动脚本（官方预编译二进制方案）
 # 以 root 运行（procd respawn/数据目录权限所需）；ADGH 监听 :5353，上游指向 dnsmasq:53；
 # LAN :53 由 dns-hijack 重定向到 :5353，ADGH 未就绪时自动回退 dnsmasq :53。
 # 配置复用 files/etc/adguardhome/adguardhome.yaml，数据落在 /etc/adguardhome/data（overlay 持久）。

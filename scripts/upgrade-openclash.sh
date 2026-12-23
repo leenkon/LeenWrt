@@ -1,12 +1,5 @@
 #!/bin/bash
-# upgrade-openclash.sh — OpenClash 升级统一入口
-# 子命令:
-#   core [项目根目录] [--files-dir <目录>] [--arch <架构>]
-#       预装 Meta 核心二进制到 files/etc/openclash/core/，跳过设备首启在线下载。
-#       执行时机: diy.sh after 之后、files/ 复制到 openwrt 之前（仅 OC 勾选时由 LeenWrtBuilder.yml (workflow) 调用）。
-#   luci [openwrt目录]
-#       用 vernesong/OpenClash 官方最新 master 替换 feeds 中的 luci-app-openclash。
-#       执行时机: feeds update -a 之后、feeds install -a 之前（仅 OC 勾选时由 LeenWrtBuilder.yml (workflow) 调用）。
+# OpenClash 构建期升级入口（用法见下方 *)
 set -e
 
 CMD="${1:-}"; [ $# -gt 0 ] && shift
@@ -36,7 +29,7 @@ case "$CMD" in
     [ -z "$CORE_VERSION" ] && { echo "[ERROR] 无法获取核心版本（GitHub 可能不可达）"; exit 1; }
     echo "  最新版本: $CORE_VERSION"
 
-    # 已预装且版本一致则跳过（用标记文件比对，避免重复下载大体积二进制）
+    # 标记文件比对，避免重复下载大体积二进制
     if [ -x "$CORE_BIN" ] && [ -f "$MARKER" ] && [ "$(cat "$MARKER")" = "$CORE_VERSION" ]; then
       echo "[SKIP] 核心已是最新版本: $CORE_VERSION"
       exit 0
