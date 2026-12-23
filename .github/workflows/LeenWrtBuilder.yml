@@ -59,8 +59,8 @@ jobs:
           source $GITHUB_WORKSPACE/cores/leenwrt.conf
           FEEDS_FILE_ABS="$GITHUB_WORKSPACE/$FEEDS_FILE"
           FILES_DIR_ABS="$GITHUB_WORKSPACE/$FILES_DIR"
-          # 修复 Windows 提交可能带来的 CRLF（路由器 ash 不兼容），覆盖脚本/YAML/init.d
-          find $GITHUB_WORKSPACE -type f \( -name "*.sh" -o -name "*.yaml" -o -name "dns-hijack" -o -path "*/init.d/*" \) \
+          # 修复 Windows 提交可能带来的 CRLF（路由器 ash 不兼容），覆盖脚本/YAML/init.d/.config
+          find $GITHUB_WORKSPACE -type f \( -name "*.sh" -o -name "*.yaml" -o -name "*.config" -o -name "dns-hijack" -o -path "*/init.d/*" \) \
             -exec sed -i 's/\r$//' {} + 2>/dev/null || true
           cd openwrt
           case "${{ github.event.inputs.profile }}" in
@@ -72,8 +72,6 @@ jobs:
 
           WITH_OC=${{ github.event.inputs.with_oc }}
           WITH_ADGH=${{ github.event.inputs.with_adgh }}
-          NO_ADGH="false"; [ "$WITH_ADGH" = "true" ] || NO_ADGH="true"
-
           WITH_OAF=${{ github.event.inputs.install_oaf }}
           # OAF 仅主路由模式，旁路由恒不装
           [[ "$RUN_TYPE" == "bypass" ]] && WITH_OAF=false
@@ -85,12 +83,9 @@ jobs:
           $GITHUB_WORKSPACE/scripts/diy.sh -v $MAIN_VER -p before -t $RUN_TYPE --feeds "$FEEDS_FILE_ABS"
           ./scripts/feeds update -a
 
-          # ruby YJIT 默认拉 rust/host 致构建失败，仅 WITH_OC 时解耦
+          # ruby YJIT 默认拉 rust/host 致构建失败；OC 依赖 ruby，须在 feeds install 前解耦
           if $WITH_OC; then
             $GITHUB_WORKSPACE/scripts/diy.sh -v $MAIN_VER -p ruby -t $RUN_TYPE
-          fi
-
-          if $WITH_OC; then
             chmod +x $GITHUB_WORKSPACE/scripts/upgrade-openclash.sh
             $GITHUB_WORKSPACE/scripts/upgrade-openclash.sh luci .
           fi
@@ -132,22 +127,17 @@ jobs:
           [ -n "$MAOFAN_TAG" ] || MAOFAN_TAG="$(git ls-remote --tags --refs "$MAOFAN_REPO" 2>/dev/null | awk '{print $2}' | sed 's#^refs/tags/##' | grep -E '^v?[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)"
           # 按 peeled commit 浅检出，避免 annotated tag 的 "is not a commit" 警告
           MAOFAN_COMMIT=""
-          if [ -n "$MAOFAN_TAG" ]; then
-            MAOFAN_COMMIT="$(git ls-remote "$MAOFAN_REPO" "refs/tags/${MAOFAN_TAG}^{}" 2>/dev/null | awk '{print $1}')"
-            [ -n "$MAOFAN_COMMIT" ] || MAOFAN_COMMIT="$(git ls-remote "$MAOFAN_REPO" "refs/tags/$MAOFAN_TAG" 2>/dev/null | awk '{print $1}')"
-          fi
+          [ -z "$MAOFAN_TAG" ] || MAOFAN_COMMIT="$(git ls-remote "$MAOFAN_REPO" "refs/tags/${MAOFAN_TAG}^{}" "refs/tags/$MAOFAN_TAG" 2>/dev/null | awk -v t="refs/tags/$MAOFAN_TAG" '$2 == (t "^{}") { p = $1 } $2 == t { c = $1 } END { print p ? p : c }')"
           rm -rf /tmp/maofan-src package/maofan
-          mkdir -p /tmp/maofan-src
-          git -C /tmp/maofan-src init -q
+          git init -q /tmp/maofan-src
           git -C /tmp/maofan-src remote add origin "$MAOFAN_REPO"
-          MAOFAN_SRC="${MAOFAN_COMMIT:-HEAD}"
           [ -n "$MAOFAN_COMMIT" ] || { echo "[build] 警告: MaoFan release tag 不可用，改拉默认分支"; MAOFAN_TAG="默认分支"; }
-          timeout 180 git -C /tmp/maofan-src fetch --depth 1 origin "$MAOFAN_SRC" || {
-            [ "$MAOFAN_SRC" = "HEAD" ] && { echo "[ERROR] MaoFan 默认分支拉取失败"; exit 1; }
+          if ! timeout 180 git -C /tmp/maofan-src fetch -q --depth 1 origin "${MAOFAN_COMMIT:-HEAD}"; then
+            [ -n "$MAOFAN_COMMIT" ] || { echo "[ERROR] MaoFan 默认分支拉取失败"; exit 1; }
             echo "[build] 警告: MaoFan ${MAOFAN_TAG} 检出失败，改拉默认分支"
-            timeout 180 git -C /tmp/maofan-src fetch --depth 1 origin HEAD
+            timeout 180 git -C /tmp/maofan-src fetch -q --depth 1 origin HEAD
             MAOFAN_TAG="默认分支"
-          }
+          fi
           git -C /tmp/maofan-src checkout -q FETCH_HEAD
           [ -d /tmp/maofan-src/packages/maofan-data ] || { echo "[ERROR] MaoFan 仓库结构异常(${MAOFAN_TAG}): 缺 packages/maofan-data"; exit 1; }
           mkdir -p package/maofan
@@ -160,7 +150,6 @@ jobs:
           ./scripts/feeds install -a -f
           cat $GITHUB_WORKSPACE/configs/${MAIN_VER}-common.config \
               $GITHUB_WORKSPACE/configs/${MAIN_VER}-${CFG_PREFIX}.config > .config
-          sed -i 's/\r$//' .config
 
           # 只锚定 LuCI 入口，appfilter/kmod-oaf 由 luci-app-oaf 的 LUCI_DEPENDS 带入
           if $WITH_OAF; then
@@ -173,27 +162,22 @@ jobs:
             echo "[build] 已追加 OAF 应用过滤 CONFIG"
           fi
 
-          # 选装包单一来源：configs/{oc,adgh}-packages.list
-          if $WITH_OC; then
-            OC_LIST="$GITHUB_WORKSPACE/configs/oc-packages.list"
-            if [ -f "$OC_LIST" ]; then
-              { echo ""; echo "# ===== OpenClash 选装包 ====="; while read -r pkg; do [ -n "$pkg" ] && [ "${pkg#\#}" = "$pkg" ] && echo "CONFIG_PACKAGE_${pkg}=y"; done < "$OC_LIST"; } >> .config
-              echo "[build] 已追加 OpenClash 选装包 CONFIG（来自 $OC_LIST）"
-            else echo "[build] 警告: 未找到 $OC_LIST，跳过 OC 注入"; fi
-          fi
-          if $WITH_ADGH; then
-            ADGH_LIST="$GITHUB_WORKSPACE/configs/adgh-packages.list"
-            if [ -f "$ADGH_LIST" ]; then
-              { echo ""; echo "# ===== AdGuardHome 选装包 ====="; while read -r pkg; do [ -n "$pkg" ] && [ "${pkg#\#}" = "$pkg" ] && echo "CONFIG_PACKAGE_${pkg}=y"; done < "$ADGH_LIST"; } >> .config
-              echo "[build] 已追加 AdGuardHome 选装包 CONFIG（来自 $ADGH_LIST）"
-            else echo "[build] 警告: 未找到 $ADGH_LIST，跳过 ADGH 注入"; fi
-          fi
+          for entry in "OpenClash:oc:$WITH_OC" "AdGuardHome:adgh:$WITH_ADGH"; do
+            IFS=: read -r label list enabled <<< "$entry"
+            [ "$enabled" = "true" ] || continue
+            LIST_FILE="$GITHUB_WORKSPACE/configs/${list}-packages.list"
+            if [ -f "$LIST_FILE" ]; then
+              { echo ""; echo "# ===== ${label} 选装包 ====="; while read -r pkg; do [ -n "$pkg" ] && [ "${pkg#\#}" = "$pkg" ] && echo "CONFIG_PACKAGE_${pkg}=y"; done < "$LIST_FILE"; } >> .config
+              echo "[build] 已追加 ${label} 选装包 CONFIG（来自 $LIST_FILE）"
+            else
+              echo "[build] 警告: 未找到 $LIST_FILE，跳过 ${list^^} 注入"
+            fi
+          done
 
           ROOTPWD="${ROOT_PASSWORD:-password}"
           CIP="${{ github.event.inputs.custom_ip }}"; CGW="${{ github.event.inputs.custom_gateway }}"
           PUSER="$PPPOE_USERNAME"; PPASS="$PPPOE_PASSWORD"
-          NOADGH_ARG=""
-          [ "$NO_ADGH" = "true" ] && NOADGH_ARG="--no-adgh"
+          NOADGH_ARG=""; [ "$WITH_ADGH" = "true" ] || NOADGH_ARG="--no-adgh"
           $GITHUB_WORKSPACE/scripts/diy.sh -v $MAIN_VER -p after -t $RUN_TYPE --files-dir "$FILES_DIR_ABS" \
             ${CIP:+--ip "$CIP"} ${CGW:+--gateway "$CGW"} \
             ${PUSER:+--pppoe-user "$PUSER"} ${PPASS:+--pppoe-pass "$PPASS"} \

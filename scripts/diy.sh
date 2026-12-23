@@ -228,6 +228,13 @@ uci -q delete adguardhome.config.dns_hijack_bypass_ip
 uci set adguardhome.config.dns_hijack_bypass_ip='$(_escape_uci "$BYPASS_IP")'
 EOF
 )
+    ADGH_CONFIG_BLK=$(cat <<EOF
+$ADGH_ENABLE_BLK
+uci set adguardhome.config.dns_hijack='1'
+$BYPASS_IP_UCI_BLK
+uci commit adguardhome
+EOF
+)
 
     # 上游默认 input=REJECT 会挡 LuCI，故 LAN 三态显式 ACCEPT
     LAN_FORWARD_BLK=$(cat <<'EOF'
@@ -343,17 +350,10 @@ EOT
     if [ "$PROFILE_TYPE" = "bypass" ]; then
         gw_esc=$(_escape_uci "$CUSTOM_GATEWAY")
         BYPASS_OC_ADGH_BLK=""
-        if [ "$WITH_OC" = "1" ]; then
-            BYPASS_OC_ADGH_BLK="${BYPASS_OC_ADGH_BLK}${OC_CONFIG_BLK}
+        [ "$WITH_OC" = "1" ] && BYPASS_OC_ADGH_BLK="${OC_CONFIG_BLK}
 "
-        fi
-        if [ "$NO_ADGH" != "1" ]; then
-            BYPASS_OC_ADGH_BLK="${BYPASS_OC_ADGH_BLK}${ADGH_ENABLE_BLK}
-uci set adguardhome.config.dns_hijack='1'
-$BYPASS_IP_UCI_BLK
-uci commit adguardhome
+        [ "$NO_ADGH" != "1" ] && BYPASS_OC_ADGH_BLK="${BYPASS_OC_ADGH_BLK}${ADGH_CONFIG_BLK}
 "
-        fi
         cat >> "$OUT" <<EOT
 $IP_FORWARD_LN
 uci set network.lan.proto='static'
@@ -410,10 +410,7 @@ EOT
         fi
         if [ "$NO_ADGH" != "1" ]; then
             cat >> "$OUT" <<EOT
-$ADGH_ENABLE_BLK
-uci set adguardhome.config.dns_hijack='1'
-$BYPASS_IP_UCI_BLK
-uci commit adguardhome
+$ADGH_CONFIG_BLK
 EOT
         fi
     fi
@@ -423,8 +420,7 @@ EOT
         cat >> "$OUT" <<EOT
 $DNS_BALANCE_ENABLE_BLK
 EOT
-    fi
-    if [ "$WITH_OC" != "1" ] && [ "$NO_ADGH" = "1" ]; then
+    else
         cat >> "$OUT" <<EOT
 uci -q delete dhcp.@dnsmasq[0].port
 uci set dhcp.@dnsmasq[0].noresolv='1'
@@ -437,8 +433,7 @@ uci commit dhcp
 EOT
     fi
 
-    # OAF(DPI) 依赖 conntrack，与流卸载冲突；/etc/config/fwx 由 appfilter init(S96) 首启创建，
-    # 本脚本在 uci-defaults(S10) 执行时尚不存在，故不在此注入 OAF 出厂配置。
+    # OAF(DPI) 与流卸载冲突；/etc/config/fwx 由 appfilter(S96) 首启创建，本脚本(S10)时尚不存在
     FLOFF=1; [ "$WITH_OAF" = "1" ] && FLOFF=0
     cat >> "$OUT" <<EOT
 uci set firewall.@defaults[0].flow_offloading='$FLOFF'
