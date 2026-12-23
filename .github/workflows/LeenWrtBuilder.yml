@@ -43,9 +43,8 @@ jobs:
         run: |
           set -e
           source $GITHUB_WORKSPACE/cores/leenwrt.conf
-          SRC_REF="${REF_PREFIX}${{ github.event.inputs.version }}"
           rm -rf openwrt
-          # 完整单分支按 tag 克隆：保留历史使 COMMITCOUNT 与官方发布源一致（浅克隆得 1~ 假版本）
+          # 完整单分支克隆：保留历史使 COMMITCOUNT 与官方发布源一致（浅克隆得 1~ 假版本）
           timeout 600 git clone --single-branch --branch "$SRC_REF" "$REPO_URL" openwrt
 
       - name: 配置与编译

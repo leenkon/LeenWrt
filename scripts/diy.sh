@@ -485,6 +485,8 @@ chmod 755 /etc/init.d/net-ring-tune
 # apps/*.apk 经 rc.local 在就绪后安装；enable 备下次启动兜底
 chmod 755 /etc/init.d/firstboot-pkgs
 /etc/init.d/firstboot-pkgs enable
+# 自编译内核 vermagic 与 OAF 补丁和官方源不一致，注释官方源防误升级破坏系统
+[ -f /etc/apk/repositories.d/distfeeds.list ] && sed -i '/^[[:space:]]*#/!s/^[[:space:]]*/# /' /etc/apk/repositories.d/distfeeds.list
 
 EOT
 
