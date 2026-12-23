@@ -1,15 +1,24 @@
 #!/bin/sh /etc/rc.common
 # 事件驱动 DNS 自愈合：ADGH/OC/dhcp 配置变更与接口 up 经 procd trigger 即时重建劫持表与 dnsmasq 上游；
 # 60s 看门狗仅补"OC 崩溃被 procd 拉起"等无显式事件触发的边界。与 ADGH/OC 生命周期解耦；
-# set_upstream 幂等(仅状态真变化才 restart dnsmasq)，是 dnsmasq 上游唯一管理者。
+# set_upstream 按 OC 监听态增删 dnsmasq 上游，幂等（仅变化时 restart）。
 USE_PROCD=1
 START=20
 STOP=80
 
 oc_listening() {
-	# OC DNS 可能仅监听 UDP；/proc/net/{tcp,udp} 端口均为十六进制 1EC2(7874)。
-	# 用 cat 汇总再 grep：部分内核无 tcp6/udp6，缺失文件不应让 grep 返回错误码
-	[ -x /etc/init.d/openclash ] && cat /proc/net/tcp /proc/net/tcp6 /proc/net/udp /proc/net/udp6 2>/dev/null | grep -qi ':1ec2 '
+	# OC DNS 可能仅监听 UDP；/proc/net/{tcp,udp}[6] 端口均为十六进制 1EC2(7874)。
+	# tcp 须为 0A(LISTEN) 才算服务监听，避免外部连入 7874 时被误判
+	[ -x /etc/init.d/openclash ] || return 1
+	local f
+	for f in /proc/net/tcp /proc/net/tcp6 /proc/net/udp /proc/net/udp6; do
+		[ -r "$f" ] || continue
+		case "$f" in
+			*/udp*) awk '$2 ~ /:1[eE][cC]2$/ { found=1 } END { exit !found }' "$f" && return 0 ;;
+			*)      awk '$2 ~ /:1[eE][cC]2$/ && $4 == "0A" { found=1 } END { exit !found }' "$f" && return 0 ;;
+		esac
+	done
+	return 1
 }
 
 # 按 OC(:7874) 实际监听态与网络拓扑设置 dnsmasq 上游；幂等，仅变化时重写并 restart。
@@ -40,7 +49,7 @@ set_upstream() {
 	for s in $_desired; do
 		[ -n "$s" ] && uci add_list dhcp.@dnsmasq[0].server="$s"
 	done
-	# 有 wan：绕 ISP 污染，peerdns 关、wan.dns 与 resolv.conf 回指 dnsmasq（network.wan.dns 是 list，须 add_list + commit）
+	# 有 wan：绕 ISP 污染，peerdns 关、wan.dns 回指本机，netifd 据此写 resolv.conf.auto（/etc/resolv.conf 软链目标）
 	if uci -q get network.wan >/dev/null 2>&1; then
 		wan_dns=$(uci -q get network.wan.dns 2>/dev/null | tr '\n' ' ' | sed 's/ *$//')
 		if [ "$(uci -q get network.wan.peerdns 2>/dev/null)" != "0" ] || [ "$wan_dns" != "127.0.0.1" ]; then
@@ -49,7 +58,6 @@ set_upstream() {
 			uci add_list network.wan.dns='127.0.0.1'
 			uci commit network
 		fi
-		printf 'nameserver 127.0.0.1\n' > /etc/resolv.conf 2>/dev/null || true
 	fi
 	uci commit dhcp
 	/etc/init.d/dnsmasq restart 2>/dev/null

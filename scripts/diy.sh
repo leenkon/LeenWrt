@@ -87,7 +87,7 @@ if [ "$PROFILE_TYPE" = "bypass" ]; then
     [ -z "$CUSTOM_GATEWAY" ] && CUSTOM_GATEWAY="$DEF_MAIN_IP"
     is_valid_ipv4 "$CUSTOM_IP" || error_exit "非法旁路由IP: $CUSTOM_IP"
     is_valid_ipv4 "$CUSTOM_GATEWAY" || error_exit "非法旁路由网关: $CUSTOM_GATEWAY"
-    [ -n "$PPPOE_USERNAME" ] || [ -n "$PPPOE_PASSWORD" ] && error_exit "旁路由不支持PPPoE，请使用 --type full"
+    { [ -n "$PPPOE_USERNAME" ] || [ -n "$PPPOE_PASSWORD" ]; } && error_exit "旁路由不支持PPPoE，请使用 --type full"
 elif [ "$PROFILE_TYPE" = "full" ]; then
     [ -z "$CUSTOM_IP" ] && CUSTOM_IP="$DEF_MAIN_IP"
     is_valid_ipv4 "$CUSTOM_IP" || error_exit "非法路由IP: $CUSTOM_IP"
@@ -96,7 +96,7 @@ elif [ "$PROFILE_TYPE" = "full" ]; then
 fi
 
 if [ -n "$PPPOE_USERNAME" ] || [ -n "$PPPOE_PASSWORD" ]; then
-    [ -z "$PPPOE_USERNAME" ] || [ -z "$PPPOE_PASSWORD" ] && error_exit "PPPoE账号密码必须成对传入"
+    { [ -z "$PPPOE_USERNAME" ] || [ -z "$PPPOE_PASSWORD" ]; } && error_exit "PPPoE账号密码必须成对传入"
 fi
 
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd -P)
@@ -151,48 +151,27 @@ ruby)
     ;;
 
 themes)
-    # 须在 feeds update -a 后运行。argon/bootstrap 统一处理：
-    #  标题用 ucode {{ }}（.ut）；footer 仅隐藏不删 DOM，保 #modemenu 防侧边栏不渲染。
-    echo "[diy] themes: 处理 argon/bootstrap 主题标题与 footer"
-    OPENWRT_DIR="$PROJECT_ROOT/openwrt"
-    _LUCIF_DIR="$OPENWRT_DIR/feeds/luci"
-    python3 - "$_LUCIF_DIR" <<'PY'
-import sys, os, re, glob
-luci_dir = sys.argv[1]
-
-# .ut 是 ucode 模板，标题一律 {{ }}；变量按主题上下文取：
-# bootstrap header.ut 用 boardinfo.hostname，argon head_meta.ut 用 hostname。
-TITLE_TMPL = "<title>{{ striptags(%s .. (node?.title ? ' - ' .. striptags(node.title) : '')) }} - LuCI</title>"
-# 隐藏 footer 但保留 DOM（整串用于重复构建去重）
-HIDE_CSS = '<style id="leenwrt-hide-footer">footer{display:none!important}</style>'
-
-def fix_title(path):
-    s0 = open(path, encoding='utf-8').read()
-    if '<title' not in s0:
-        return
-    if 'boardinfo' in s0:
-        title = TITLE_TMPL % "(boardinfo.hostname or '?')"
-    elif 'hostname' in s0:
-        title = TITLE_TMPL % "(hostname or '?')"
-    else:
-        print("[diy] 跳过（无 hostname 上下文）: " + path)
-        return
-    s, n = re.subn(r'<title[^>]*>.*?</title>', title, s0, count=1, flags=re.S)
-    if not n:
-        print("[diy] 未找到 <title>: " + path)
-        return
-    if HIDE_CSS not in s:
-        s = s.replace(title, title + "\n    " + HIDE_CSS, 1)  # 紧跟 </title> 注入，不依赖 </head>
-    if s != s0:
+    # 两主题标题均原生取 boardinfo.hostname；footer 仅隐藏不删 DOM，保 #modemenu 防侧边栏不渲染
+    echo "[diy] themes: 隐藏 bootstrap/maofan footer"
+    python3 - \
+      "$PROJECT_ROOT/openwrt/feeds/luci/themes/luci-theme-bootstrap/ucode/template/themes/bootstrap/header.ut" \
+      "$PROJECT_ROOT/openwrt/package/maofan/luci-theme-maofan/ucode/template/themes/maofan/header.ut" <<'PY'
+import sys, re
+css = '<style id="leenwrt-hide-footer">footer{display:none!important}</style>'
+for path in sys.argv[1:]:
+    try:
+        s = open(path, encoding='utf-8').read()
+    except OSError:
+        print('[diy] WARN: 缺失主题模板: ' + path, file=sys.stderr)
+        continue
+    if 'leenwrt-hide-footer' in s:
+        continue
+    s, n = re.subn(r'(<title[^>]*>.*?</title>)', lambda m: m.group(1) + '\n    ' + css, s, count=1, flags=re.S)
+    if n:
         open(path, 'w', encoding='utf-8').write(s)
-        print("[diy] 标题+footer隐藏已应用: " + path)
+        print('[diy] footer隐藏已应用: ' + path)
     else:
-        print("[diy] 已是最新(无变更): " + path)
-
-for p in glob.glob(os.path.join(luci_dir, 'themes', '**', 'luci-theme-*'), recursive=True):
-    if os.path.isdir(p):
-        for t in glob.glob(os.path.join(p, '**', '*.ut'), recursive=True):
-            fix_title(t)
+        print('[diy] WARN: 模板无 <title>: ' + path, file=sys.stderr)
 PY
     ;;
 
@@ -489,9 +468,8 @@ uci set firewall.@defaults[0].fullcone='1'
 uci set firewall.@defaults[0].fullcone6='0'
 uci commit firewall
 
-# 默认启用 MaoFan 主题（30-luci-theme-maofan 仅注册主题名；30_luci-theme-argon 先在 S10 设默认 argon，本脚本最后覆盖）
+# 激活 MaoFan（30-luci-theme-maofan 已注册主题名；30_luci-theme-bootstrap 设兜底，此处最后覆盖）
 if [ -d /www/luci-static/maofan ] && [ -d /usr/share/ucode/luci/template/themes/maofan ]; then
-    uci set luci.themes.Maofan='/luci-static/maofan'
     uci set luci.main.mediaurlbase='/luci-static/maofan'
     uci commit luci
 fi
@@ -508,6 +486,12 @@ uci -q delete system.ntp.server
 uci add_list system.ntp.server='ntp.aliyun.com'
 uci add_list system.ntp.server='cn.pool.ntp.org'
 uci commit system
+
+# MaoFan 左上角品牌名优先取 maofan.main.brand_title，留空则显示发行版名；此处跟随系统主机名
+if [ -f /etc/config/maofan ]; then
+    uci set maofan.main.brand_title="\$(uci -q get system.@system[0].hostname)"
+    uci commit maofan
+fi
 
 # 固定 CPU 为 performance 模式，避免降频抖动
 chmod 755 /etc/init.d/cpufreq-perf
@@ -531,7 +515,7 @@ EOT
     # root 密码：首启只替换 /etc/shadow 的 root 行，保留系统其余条目（勿整体覆盖）
     if [ -n "$ROOT_PASSWORD" ]; then
         command -v openssl >/dev/null 2>&1 || error_exit "缺失依赖: openssl (用于 root 密码哈希)"
-        # musl crypt 仅认 DES/MD5($1$)，dropbear 才支持 SHA-512；用 -1 保证 SSH 与网页登录一致
+        # -1（MD5 crypt，$1$）由 musl crypt 校验，SSH 与 LuCI 网页登录一致
         crypt=$(printf '%s' "$ROOT_PASSWORD" | openssl passwd -1 -stdin) || error_exit "openssl密码加密失败"
         # printf 逐行写入，避免 heredoc 把 hash 里的 $1$ 当位置参数展开
         {
