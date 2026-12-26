@@ -1,14 +1,11 @@
 #!/bin/sh /etc/rc.common
-# 事件驱动 DNS 自愈合：ADGH/OC/dhcp 配置变更与接口 up 经 procd trigger 即时重建劫持表与 dnsmasq 上游；
-# 60s 看门狗仅补"OC 崩溃被 procd 拉起"等无显式事件触发的边界。与 ADGH/OC 生命周期解耦；
-# set_upstream 按 OC 监听态增删 dnsmasq 上游，幂等（仅变化时 restart）。
+# 事件驱动 DNS 自愈合：配置/接口变更即时重建，60s 轮询补无事件边界（如 OC 被 procd 拉起）。
 USE_PROCD=1
 START=20
 STOP=80
 
 oc_listening() {
-	# OC DNS 可能仅监听 UDP；/proc/net/{tcp,udp}[6] 端口均为十六进制 1EC2(7874)。
-	# tcp 须为 0A(LISTEN) 才算服务监听，避免外部连入 7874 时被误判
+	# 7874=0x1EC2；tcp 须 LISTEN(0A)，排除外部连入误判
 	[ -x /etc/init.d/openclash ] || return 1
 	local f
 	for f in /proc/net/tcp /proc/net/tcp6 /proc/net/udp /proc/net/udp6; do
@@ -22,33 +19,29 @@ oc_listening() {
 }
 
 set_upstream() {
-	# uci get 对 list 逐行输出(换行分隔)，与 _desired 比较前须同样归一化，否则每次看门狗都误判变化
+	# uci get 对 list 逐行输出，须同样归一化避免误判变化
 	cur=$(uci -q get dhcp.@dnsmasq[0].server 2>/dev/null | tr '\n' ' ' | tr -s ' ' | sed 's/^ //; s/ $//')
-	_oc=""; oc_listening && _oc='127.0.0.1#7874'
-	_desired=""
-	for s in $cur; do
-		[ "$s" = "127.0.0.1#7874" ] && continue
-		_desired="$_desired $s"
-	done
-	if [ -z "$_desired" ]; then
-		if uci -q get network.wan >/dev/null 2>&1; then
-			_desired='223.5.5.5 223.6.6.6'
-		else
-			_desired=$(uci -q get network.lan.gateway)
-		fi
+	_pub='223.5.5.5 223.6.6.6'
+	if uci -q get network.wan >/dev/null 2>&1; then
+		_alt=$_pub                 # 主路由：公网兜底，绕 ISP
+	else
+		# 旁路由：回退主路由，走其上 ADGH/OC
+		_alt=$(uci -q get network.lan.gateway)
+		[ -n "$_alt" ] || _alt=$_pub
 	fi
-	_desired=$(printf '%s\n' "$_oc $_desired" | tr '\n' ' ' | tr -s ' ' | sed 's/^ //; s/ $//')
+	_oc=""; oc_listening && _oc='127.0.0.1#7874'
+	_desired=$(printf '%s %s' "$_oc" "$_alt" | tr -s ' ' | sed 's/^ //; s/ $//')
 	[ "$cur" = "$_desired" ] && [ "$(uci -q get dhcp.@dnsmasq[0].strictorder 2>/dev/null)" = "1" ] && return 0
 	uci -q delete dhcp.@dnsmasq[0].port
 	uci set dhcp.@dnsmasq[0].noresolv='1'
 	uci set dhcp.@dnsmasq[0].dns_redirect='0'
-	# 多个 server 默认轮询；strictorder 使其按列表顺序先试 OC/主 DNS，再依次回退
+	# strictorder 按序先 OC 再兜底（主路由公网 / 旁路由主路由），逐个回退
 	uci set dhcp.@dnsmasq[0].strictorder='1'
 	uci -q delete dhcp.@dnsmasq[0].server
 	for s in $_desired; do
 		[ -n "$s" ] && uci add_list dhcp.@dnsmasq[0].server="$s"
 	done
-	# 有 wan：绕 ISP 污染，peerdns 关、wan.dns 回指本机，netifd 据此写 resolv.conf.auto（/etc/resolv.conf 软链目标）
+	# 有 wan：关 peerdns 并回指本机，绕 ISP 污染
 	if uci -q get network.wan >/dev/null 2>&1; then
 		wan_dns=$(uci -q get network.wan.dns 2>/dev/null | tr '\n' ' ' | sed 's/ *$//')
 		if [ "$(uci -q get network.wan.peerdns 2>/dev/null)" != "0" ] || [ "$wan_dns" != "127.0.0.1" ]; then
@@ -87,7 +80,7 @@ reload_service() {
 	reconcile
 }
 
-# 停止：dns-hijack 按 ADGH 监听态保留或自清劫持；dnsmasq 上游由 set_upstream 归位
+# 停止归位上游与劫持表
 stop_service() {
 	[ -x /usr/sbin/dns-hijack ] && /usr/sbin/dns-hijack 2>/dev/null
 	set_upstream 2>/dev/null

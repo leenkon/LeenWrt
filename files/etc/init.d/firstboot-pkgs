@@ -8,7 +8,7 @@ install_offline() {
     local ok=1
     for f in /etc/firstboot-pkgs/apps/*.apk; do
         [ -f "$f" ] || continue
-        # 本地 .apk 离线装：--no-network 不走网络(无需等网就绪)，失败重试 5 次
+        # --no-network 免等网就绪；失败重试 5 次
         local i rc=1 log=/tmp/.firstboot-pkgs.log
         for i in 1 2 3 4 5; do
             apk --allow-untrusted --no-network add "$f" >"$log" 2>&1

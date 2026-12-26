@@ -1,5 +1,4 @@
 #!/bin/bash
-# OpenClash 构建期升级入口（用法见下方 *)
 set -e
 
 CMD="${1:-}"; [ $# -gt 0 ] && shift
@@ -60,10 +59,10 @@ case "$CMD" in
   luci)
     OPENWRT_DIR="${1:-.}"
     echo "[OC-LUCI] 清理 feeds 中的 luci-app-openclash..."
-    rm -rf "$OPENWRT_DIR/feeds/luci/applications/luci-app-openclash"
-    rm -rf "$OPENWRT_DIR/feeds/packages/net/luci-app-openclash"
-    rm -rf "$OPENWRT_DIR/package/feeds/luci/luci-app-openclash"
-    rm -rf "$OPENWRT_DIR/package/OpenClash"
+    rm -rf "$OPENWRT_DIR/feeds/luci/applications/luci-app-openclash" \
+           "$OPENWRT_DIR/feeds/packages/net/luci-app-openclash" \
+           "$OPENWRT_DIR/package/feeds/luci/luci-app-openclash" \
+           "$OPENWRT_DIR/package/OpenClash"
 
     echo "[OC-LUCI] 克隆 vernesong/OpenClash (最新 master)..."
     timeout 120 git clone --depth 1 https://github.com/vernesong/OpenClash "$OPENWRT_DIR/package/OpenClash" || {

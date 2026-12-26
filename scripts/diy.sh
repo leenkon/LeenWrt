@@ -17,7 +17,7 @@ is_valid_ipv4() {
     return 0
 }
 
-# 源码补丁：fuzz 命中一律 fail-fast（锚点漂移静默命中不可信）；soft=1 时上下文不符返回 2 由调用方判断是否让位
+# fuzz 命中 fail-fast（锚点漂移不可信）；soft=1 时上下文不符返回 2 由调用方让位
 _apply_src_patch() {
     local name="$1" patch="$2" target="$3" soft="${4:-0}"
     local log="/tmp/.diy_patch_$$.log"
@@ -39,7 +39,7 @@ _apply_src_patch() {
     fi
 }
 
-# DPI 补丁自检闸门：skb_tail_pointer 须真实落入源码；Makefile 无 PKG_RELEASE，touch 防复用旧 .o 静默产出未打补丁 .ko
+# DPI 自检：skb_tail_pointer 须落入源码；Makefile 无 PKG_RELEASE，touch 防复用旧 .o
 _gate_dpi_patch() {
     local tag="$1" src="$2" mk="$3"
     [ -f "$src" ] || error_exit "$tag 源码缺失: $src"
@@ -91,8 +91,7 @@ if [ "$PROFILE_TYPE" = "bypass" ]; then
 elif [ "$PROFILE_TYPE" = "full" ]; then
     [ -z "$CUSTOM_IP" ] && CUSTOM_IP="$DEF_MAIN_IP"
     is_valid_ipv4 "$CUSTOM_IP" || error_exit "非法路由IP: $CUSTOM_IP"
-    # 主路由：--gateway 可选(双路由填旁路由 IP，单路由留空)
-    [ -n "$CUSTOM_GATEWAY" ] && { is_valid_ipv4 "$CUSTOM_GATEWAY" || error_exit "非法旁路由IP: $CUSTOM_GATEWAY"; }
+    [ -z "$CUSTOM_GATEWAY" ] || error_exit "--gateway 仅用于旁路由（--type bypass）指定上游主路由"
 fi
 
 if [ -n "$PPPOE_USERNAME" ] || [ -n "$PPPOE_PASSWORD" ]; then
@@ -133,7 +132,7 @@ oaf)
     ;;
 
 ruby)
-    # ruby YJIT 解耦：默认拉起 rust/host（rustc LLVM 404 致构建挂）；OpenClash 依赖 ruby 不可选，仅 WITH_OC 时调用
+    # ruby YJIT 拉 rust/host 会致构建挂；OC 强依赖 ruby，仅 WITH_OC 时解耦
     echo "[diy] ruby: 解耦 YJIT 与 rust/host（x86_64/aarch64）"
     RUBY_DIR="$PROJECT_ROOT/openwrt/feeds/packages/lang/ruby"
     if [ -d "$RUBY_DIR" ]; then
@@ -146,7 +145,7 @@ ruby)
     ;;
 
 themes)
-    # 两主题标题均原生取 boardinfo.hostname；footer 仅隐藏不删 DOM，保 #modemenu 防侧边栏不渲染
+    # 两主题标题均原生取 boardinfo.hostname；footer 仅隐藏不删 DOM，保 #modemenu
     echo "[diy] themes: 隐藏 bootstrap/maofan footer"
     python3 - \
       "$PROJECT_ROOT/openwrt/feeds/luci/themes/luci-theme-bootstrap/ucode/template/themes/bootstrap/header.ut" \
@@ -195,7 +194,7 @@ EOF
 )
 
     OC_CONFIG_BLK=$(cat <<'EOF'
-uci -q get openclash.config.core_type >/dev/null || uci set openclash.config=openclash
+uci -q get openclash.config >/dev/null || uci set openclash.config=openclash
 uci set openclash.config.core_type='Meta'
 uci set openclash.config.core_version='linux-amd64'
 uci set openclash.config.enable_redirect_dns='0'
@@ -219,22 +218,15 @@ chmod 755 /etc/init.d/dns-balance
 EOF
 )
 
-    # 双路由 --gateway=旁路由 IP 写入 bypass 防二次劫持；留空=全量劫持
-    BYPASS_IP=""
-    [ "$PROFILE_TYPE" = "full" ] && BYPASS_IP="$CUSTOM_GATEWAY"
-    BYPASS_IP_UCI_BLK=""
-    [ -n "$BYPASS_IP" ] && BYPASS_IP_UCI_BLK=$(cat <<EOF
-uci -q delete adguardhome.config.dns_hijack_bypass_ip
-uci set adguardhome.config.dns_hijack_bypass_ip='$(_escape_uci "$BYPASS_IP")'
-EOF
-)
     ADGH_CONFIG_BLK=$(cat <<EOF
 $ADGH_ENABLE_BLK
 uci set adguardhome.config.dns_hijack='1'
-$BYPASS_IP_UCI_BLK
 uci commit adguardhome
 EOF
 )
+    OPTIONAL_SERVICES_BLK=""
+    [ "$WITH_OC" = "1" ] && OPTIONAL_SERVICES_BLK="${OC_CONFIG_BLK}"$'\n'
+    [ "$NO_ADGH" != "1" ] && OPTIONAL_SERVICES_BLK="${OPTIONAL_SERVICES_BLK}${ADGH_CONFIG_BLK}"$'\n'
 
     # 上游默认 input=REJECT 会挡 LuCI，故 LAN 三态显式 ACCEPT
     LAN_FORWARD_BLK=$(cat <<'EOF'
@@ -247,7 +239,7 @@ LAN_FW=$(zget lan)
 WAN_FW=$(zget wan)
 [ -n "$WAN_FW" ] && {
     uci set ${WAN_FW}.mtu_fix='1'
-    # masq 仅 IPv4，NAT6 须用原生 zone 选项（手写 include 会令 fw4 整表不生成→全断网）
+    # masq 仅 IPv4，NAT6 须用原生 masq6（手写 include 会令 fw4 整表不生成→断网）
     uci set ${WAN_FW}.masq6='1'
     # 显式纳入 wan_6 确保 NAT6/转发覆盖
     [ "$(uci get network.wan.ipv6 2>/dev/null)" = "auto" ] && uci add_list ${WAN_FW}.network='wan_6'
@@ -294,8 +286,7 @@ uci set network.wan.password='$p'
 uci set network.wan.ipv6='auto'
 uci set network.wan.peerdns='1'
 uci set network.wan.device='eth1'
-# MSS 钳制由 firewall wan zone mtu_fix 负责
-# 手工 wan6 的 device=@wan 指向 eth1 而非 pppoe-wan，拿不到 PD；ipv6=auto 自建 wan_6
+# MSS 钳制由 firewall wan zone mtu_fix 负责；手工 wan6 device=@wan 指向 eth1 非 pppoe-wan，拿不到 PD
 uci -q delete network.wan6
 EOT
 )
@@ -349,11 +340,6 @@ EOT
 
     if [ "$PROFILE_TYPE" = "bypass" ]; then
         gw_esc=$(_escape_uci "$CUSTOM_GATEWAY")
-        BYPASS_OC_ADGH_BLK=""
-        [ "$WITH_OC" = "1" ] && BYPASS_OC_ADGH_BLK="${OC_CONFIG_BLK}
-"
-        [ "$NO_ADGH" != "1" ] && BYPASS_OC_ADGH_BLK="${BYPASS_OC_ADGH_BLK}${ADGH_CONFIG_BLK}
-"
         cat >> "$OUT" <<EOT
 $IP_FORWARD_LN
 uci set network.lan.proto='static'
@@ -389,7 +375,7 @@ WAN_FW=\$(zget wan)
 reset_fwd
 uci commit firewall
 
-$BYPASS_OC_ADGH_BLK
+$OPTIONAL_SERVICES_BLK
 EOT
     elif [ "$PROFILE_TYPE" = "full" ]; then
         cat >> "$OUT" <<EOT
@@ -402,17 +388,8 @@ $IP_FORWARD_LN
 $DHCP_BLK
 $LAN_FORWARD_BLK
 $UPNP_BLK
+$OPTIONAL_SERVICES_BLK
 EOT
-        if [ "$WITH_OC" = "1" ]; then
-            cat >> "$OUT" <<EOT
-$OC_CONFIG_BLK
-EOT
-        fi
-        if [ "$NO_ADGH" != "1" ]; then
-            cat >> "$OUT" <<EOT
-$ADGH_CONFIG_BLK
-EOT
-        fi
     fi
 
     # ADGH/OC 任一存在即启用 dns-balance；皆无则用静态公网 DNS 兜底，防 dnsmasq 无上游
@@ -437,9 +414,9 @@ EOT
     FLOFF=1; [ "$WITH_OAF" = "1" ] && FLOFF=0
     cat >> "$OUT" <<EOT
 uci set firewall.@defaults[0].flow_offloading='$FLOFF'
-# x86 网卡无硬件流卸载：fw4 探测失败会反复打印回退告警，恒关（软件卸载由 flow_offloading 控制）
+# x86 无硬件流卸载，恒关避免 fw4 反复告警（软件卸载由 flow_offloading 控制）
 uci set firewall.@defaults[0].flow_offloading_hw='0'
-# FullCone（immortalwrt fw4 原生）：提升 P2P/游戏 NAT 类型；仅 IPv4 NAT 使用，IPv6 关闭
+# FullCone 提升 P2P/游戏 NAT 类型；仅 IPv4，IPv6 关闭
 uci set firewall.@defaults[0].fullcone='1'
 uci set firewall.@defaults[0].fullcone6='0'
 uci commit firewall
@@ -469,11 +446,12 @@ chmod 755 /etc/init.d/cpufreq-perf
 /etc/init.d/cpufreq-perf start
 
 # RX ring 突发溢出会丢包：持久化收包队列并按硬件上限调 ring
-grep -q '^net.core.netdev_max_backlog=' /etc/sysctl.conf 2>/dev/null || echo 'net.core.netdev_max_backlog=16384' >> /etc/sysctl.conf
-grep -q '^net.core.netdev_budget=' /etc/sysctl.conf 2>/dev/null || echo 'net.core.netdev_budget=600' >> /etc/sysctl.conf
-# nlbwmon 32MB netlink 缓冲须 rmem_max 不低于它，覆盖旧值防内核截断
-sed -i '/^net\.core\.rmem_max=/d' /etc/sysctl.conf 2>/dev/null || true
-echo 'net.core.rmem_max=67108864' >> /etc/sysctl.conf
+# 覆盖旧值防内核截断：nlbwmon 32MB netlink 缓冲须 rmem_max 不低于它
+for kv in 'net.core.netdev_max_backlog=16384' 'net.core.netdev_budget=600' 'net.core.rmem_max=67108864'; do
+    k=\${kv%%=*}
+    sed -i "/^\${k}=/d" /etc/sysctl.conf 2>/dev/null || true
+    echo "\$kv" >> /etc/sysctl.conf
+done
 sysctl -p /etc/sysctl.conf >/dev/null 2>&1 || true
 # 首启 nlbwmon 早于本脚本，rcvbuf 已按旧 rmem_max 截断
 [ -x /etc/init.d/nlbwmon ] && /etc/init.d/nlbwmon restart

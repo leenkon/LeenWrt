@@ -2,7 +2,6 @@
 # 下载官方预编译 AdGuardHome 二进制注入固件（免 Go 工具链，配置复用 files/etc/adguardhome/adguardhome.yaml）
 set -e
 
-# 用法: upgrade-adgh-binary.sh [项目根目录] [--files-dir <目标 files 目录>] [--version latest|<版本号>]
 PROJECT_ROOT="$(pwd -P)"
 FILES_DEST=""
 VERSION_ARG=""

@@ -7,7 +7,7 @@ on:
       version: {description: '版本', required: true, type: choice, options: ['25.12.2'], default: '25.12.2'}
       profile: {description: 'Full=主路由 / Mini=旁路由', required: true, type: choice, options: [Full, Mini], default: 'Full'}
       custom_ip: {description: '自定义IP', type: string, default: ''}
-      custom_gateway: {description: '旁路由网关IP(Mini=上游主路由; Full=双路由部署填旁路由IP,留空=单路由)', type: string, default: ''}
+      custom_gateway: {description: '上游主路由IP(仅Mini旁路由; 留空默认10.10.10.1)', type: string, default: ''}
       pppoe_username: {description: 'PPPoE账号', type: string, default: ''}
       pppoe_password: {description: 'PPPoE密码', type: string, default: ''}
       install_oaf: {description: 'OAF应用过滤(OpenAppFilter；仅Full主路由)', type: boolean, default: false}
@@ -58,8 +58,9 @@ jobs:
           source $GITHUB_WORKSPACE/cores/leenwrt.conf
           FEEDS_FILE_ABS="$GITHUB_WORKSPACE/$FEEDS_FILE"
           FILES_DIR_ABS="$GITHUB_WORKSPACE/$FILES_DIR"
-          # 修复 Windows 提交可能带来的 CRLF（路由器 ash 不兼容），覆盖脚本/YAML/init.d/.config/UCI 配置
-          find $GITHUB_WORKSPACE -type f \( -name "*.sh" -o -name "*.yaml" -o -name "*.config" -o -name "dns-hijack" -o -path "*/init.d/*" -o -path "*/etc/config/*" \) \
+          # Windows 提交可能带 CRLF（路由器 ash 不兼容）；排除 openwrt 源码与 .git 避免误改上游
+          find $GITHUB_WORKSPACE \( -path "$GITHUB_WORKSPACE/openwrt" -o -path "$GITHUB_WORKSPACE/.git" \) -prune -o \
+            -type f \( -name "*.sh" -o -name "*.yaml" -o -name "*.config" -o -name "dns-hijack" -o -path "*/init.d/*" -o -path "*/etc/config/*" \) \
             -exec sed -i 's/\r$//' {} + 2>/dev/null || true
           cd openwrt
           case "${{ github.event.inputs.profile }}" in
@@ -73,7 +74,7 @@ jobs:
           WITH_ADGH=${{ github.event.inputs.with_adgh }}
           WITH_OAF=${{ github.event.inputs.install_oaf }}
           # OAF 仅主路由模式，旁路由恒不装
-          [[ "$RUN_TYPE" == "bypass" ]] && WITH_OAF=false
+          if [ "$RUN_TYPE" = "bypass" ]; then WITH_OAF=false; fi
           OAF_FLAG=""; [ "$WITH_OAF" = "true" ] && OAF_FLAG="--with-oaf"
           OC_FLAG="";  [ "$WITH_OC"  = "true" ] && OC_FLAG="--with-oc"
           echo "[build] 应用过滤后端: $(if $WITH_OAF; then echo OAF; else echo 无; fi)"
@@ -108,8 +109,7 @@ jobs:
             echo "[build] OAF 上游: $(git -C package/OpenAppFilter log -1 --format='%h %ad' --date=short)"
             $GITHUB_WORKSPACE/scripts/diy.sh -v $MAIN_VER -p oaf
 
-            # CI 访问 api.openappfilter.com 易 403，特征库改由设备首启在线更新（diy.sh after 注入 S99）
-            # 图标为 vendored 静态缓存，随首启更新一并刷新
+            # CI 访问 api.openappfilter.com 易 403，特征库改由设备首启更新；图标用 vendored 缓存
             OAF_ICONS="$GITHUB_WORKSPACE/appfilter-assets/oaf-icons"
             OAF_ICON_DST="package/OpenAppFilter/luci-app-oaf/htdocs/luci-static/resources/oaf/app_icons"
             if [ -d "$OAF_ICONS" ] && [ -d "$OAF_ICON_DST" ]; then
@@ -169,7 +169,7 @@ jobs:
               { echo ""; echo "# ===== ${label} 选装包 ====="; while read -r pkg; do [ -n "$pkg" ] && [ "${pkg#\#}" = "$pkg" ] && echo "CONFIG_PACKAGE_${pkg}=y"; done < "$LIST_FILE"; } >> .config
               echo "[build] 已追加 ${label} 选装包 CONFIG（来自 $LIST_FILE）"
             else
-              echo "[build] 警告: 未找到 $LIST_FILE，跳过 ${list^^} 注入"
+              echo "[build] 警告: 未找到 $LIST_FILE，跳过 $label 注入"
             fi
           done
 
