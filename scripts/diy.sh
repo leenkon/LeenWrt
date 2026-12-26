@@ -29,12 +29,12 @@ _apply_src_patch() {
         patch -p1 -d "$target" < "$patch"
         echo "[diy] applied $name -> $target"
     elif grep -qi fuzz "$log" 2>/dev/null; then
-        cat "$log" >&2 2>/dev/null || true
+        cat "$log" >&2 || true
         error_exit "$name 补丁 fuzz 命中（上下文漂移，锚点不可信），拒绝应用（详见 $patch）"
     elif [ "$soft" = "1" ]; then
         return 2
     else
-        cat "$log" >&2 2>/dev/null || true
+        cat "$log" >&2 || true
         error_exit "$name 补丁上下文不符，未应用（详见 $patch）；上游漂移需重新核对补丁"
     fi
 }
@@ -449,12 +449,6 @@ if [ -d /www/luci-static/maofan ] && [ -d /usr/share/ucode/luci/template/themes/
     uci set luci.main.mediaurlbase='/luci-static/maofan'
     uci commit luci
 fi
-# nlbwmon 默认库 /var/lib/nlbwmon 在 tmpfs，重启丢月统计；改 overlay 持久目录（init 自动 mkdir -p）
-if [ -f /etc/config/nlbwmon ]; then
-    uci set nlbwmon.@nlbwmon[0].database_directory='/etc/nlbwmon'
-    uci commit nlbwmon
-fi
-
 uci set system.@system[0].hostname='LeenWrt'
 uci set system.@system[0].timezone='CST-8'
 uci set system.@system[0].zonename='Asia/Shanghai'
@@ -477,7 +471,12 @@ chmod 755 /etc/init.d/cpufreq-perf
 # RX ring 突发溢出会丢包：持久化收包队列并按硬件上限调 ring
 grep -q '^net.core.netdev_max_backlog=' /etc/sysctl.conf 2>/dev/null || echo 'net.core.netdev_max_backlog=16384' >> /etc/sysctl.conf
 grep -q '^net.core.netdev_budget=' /etc/sysctl.conf 2>/dev/null || echo 'net.core.netdev_budget=600' >> /etc/sysctl.conf
+# nlbwmon 32MB netlink 缓冲须 rmem_max 不低于它，覆盖旧值防内核截断
+sed -i '/^net\.core\.rmem_max=/d' /etc/sysctl.conf 2>/dev/null || true
+echo 'net.core.rmem_max=67108864' >> /etc/sysctl.conf
 sysctl -p /etc/sysctl.conf >/dev/null 2>&1 || true
+# 首启 nlbwmon 早于本脚本，rcvbuf 已按旧 rmem_max 截断
+[ -x /etc/init.d/nlbwmon ] && /etc/init.d/nlbwmon restart
 chmod 755 /etc/init.d/net-ring-tune
 /etc/init.d/net-ring-tune enable
 /etc/init.d/net-ring-tune start
